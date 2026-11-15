@@ -30,14 +30,24 @@ import type { AgentToolResult } from '@earendil-works/pi-agent-core'
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 
-import { callComputerUseDriver } from './computer-use-driver'
+import { ComputerUseDriverError, callComputerUseDriver } from './computer-use-driver'
 import { serializePiToolResultPayload } from './adapters/pi-tool-result-json'
 
 /** OCR 只保留够可信的整行，低于此值的零碎噪声会把结果撑满。 */
 const REGION_MIN_CONFIDENCE = 0.5
 
-/** `waitForText` 命中需要更高置信度：等一段确定文字时，误报比漏报更贵。 */
-const MATCH_MIN_CONFIDENCE = 0.8
+/**
+ * `waitForText` 只需精确匹配与区域阈值同级的置信度。
+ *
+ * 曾经用 0.8。但 Apple Vision 对深色背景、大号数字、等宽字体的置信度普遍给
+ * 0.5（计算器画面 37 个文本块里 18 个是 0.5），于是「等结果出现」这条最常用的
+ * 验证手段在真实界面上几乎永远报 not_found。
+ *
+ * 误报风险并不来自低置信度，而来自宇匹配——`text.trim() === waitForText.trim()`
+ * 要求整行完全相等，而不是包含。所以真正的保障是精确匹配，不是高分。
+ * 真的需要高可信时由调用方看返回的 confidence 自行判断。
+ */
+const MATCH_MIN_CONFIDENCE = REGION_MIN_CONFIDENCE
 
 /** 单帧最多回给模型的文字行数；更多的行对 Agent 没有决策价值。 */
 const MAX_REGIONS = 200
@@ -202,7 +212,7 @@ export async function readComputerUseText(
       .sort((left, right) => left.bounds.y - right.bounds.y || left.bounds.x - right.bounds.x)
     // 命中判定基于过滤后的整帧，而不是截断后的 regions，避免目标行落在第 200 行之后时漏报。
     const matches = waitForText
-      ? regions.filter((region) => region.confidence >= MATCH_MIN_CONFIDENCE && region.text.trim() === waitForText.trim())
+      ? regions.filter((region) => region.confidence >= MATCH_MIN_CONFIDENCE && sameOcrLine(region.text, waitForText))
       : []
 
     const elapsedMs = dependencies.now() - start
@@ -410,6 +420,23 @@ const readTextParameters = Type.Object({
   ),
 })
 
+/**
+ * 判断 OCR 行是否与待匹配文字是同一段。
+ *
+ * 只做空白归一后精确比较：既不能变成包含关系（`56` 会命中 `156`），
+ * 也要能吸附 OCR 常见的首尾/内部空格差异。
+ */
+function sameOcrLine(text: string, expected: string): boolean {
+  const normalize = (value: string): string => value.replace(/\s+/g, '')
+  return normalize(text) === normalize(expected)
+}
+
+/** 保持句末只有一个句号：错误文案多数自带标点，直接拼接会出现「。。」。 */
+function endWithPeriod(text: string): string {
+  const trimmed = text.trim()
+  return /[。.!？?！]$/.test(trimmed) ? trimmed : `${trimmed}。`
+}
+
 /** 失败结果：错误信息要同时说清「为什么失败」和「接下来别做什么」。 */
 function failureResult(text: string): AgentToolResult<unknown> {
   return { content: [{ type: 'text', text }], details: {}, isError: true }
@@ -447,7 +474,12 @@ export function buildComputerUseReadTextTool(
         if (signal?.aborted) throw error
         if (error instanceof VisionUnavailableError) unavailable = true
         const message = error instanceof Error ? error.message : String(error)
-        return failureResult(`本次文字观察失败：${message}。请回退 Cua 截图观察，不要重复安装。`)
+        // 错误文案已自带句号时不再追加，否则会出现「。。」。
+        // 后续指引区分会话失效与其他失败：前者与安装无关，套上「不要重复安装」会误导。
+        const hint = error instanceof ComputerUseDriverError && error.code === 'session_ended'
+          ? '请换一个新的 session 重新观察。'
+          : '请回退 Cua 截图观察，不要重复安装。'
+        return failureResult(`本次文字观察失败：${endWithPeriod(message)}${hint}`)
       }
     },
   }

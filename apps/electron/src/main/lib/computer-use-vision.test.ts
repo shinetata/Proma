@@ -183,15 +183,30 @@ describe('readComputerUseText 等待文字', () => {
     expect(result.matches.map((item) => item.text)).toEqual(['已保存'])
   })
 
-  test('匹配要求精确相等且置信度不低于 0.8', async () => {
-    const fake = createFakeVision([
-      frame([region('前缀 已保存', 0, 0, 0.95), region('已保存', 0, 20, 0.79)]),
-      frame([region('已保存', 0, 20, 0.8)]),
-    ])
-    const result = await readComputerUseText({ ...baseInput, waitForText: '已保存' }, fake.dependencies)
-
+  test('匹配要求整行相等，不因置信度低而漏掉真实存在的文字', async () => {
+    // Apple Vision 对深色背景的大号数字普遍给 0.5；计算器结果 7,006,652 就是 0.5，
+    // 旧阈值 0.8 会让「等结果出现」在任何真实界面上都失效。
+    const lowConfidence = createFakeVision([frame([region('7,006,652', 0, 0, 0.5)])])
+    const result = await readComputerUseText({ ...baseInput, waitForText: '7,006,652' }, lowConfidence.dependencies)
     expect(result.status).toBe('matched')
-    expect(fake.observations).toHaveLength(2)
+    expect(result.matches[0]?.confidence).toBe(0.5)
+
+    // 但绝不能退化成包含匹配：56 不应命中 156。
+    const clock = createClock()
+    const waiting = readComputerUseText(
+      { ...baseInput, waitForText: '56', timeoutMs: 300 },
+      createFakeVision([frame([region('156', 0, 0, 0.95)])], clock).dependencies,
+    )
+    clock.advance(400)
+    expect((await waiting).status).toBe('not_found')
+  })
+
+  test('低于区域阈值的噪声不参与匹配', async () => {
+    const clock = createClock()
+    const fake = createFakeVision([frame([region('已保存', 0, 0, 0.3)])], clock)
+    const waiting = readComputerUseText({ ...baseInput, waitForText: '已保存', timeoutMs: 300 }, fake.dependencies)
+    clock.advance(400)
+    expect((await waiting).status).toBe('not_found')
   })
 
   test('匹配做 trim 归一但大小写敏感', async () => {
