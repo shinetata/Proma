@@ -39,7 +39,8 @@ import {
   createToolCallIdempotencyCache,
   resolveDelegationPermissionMode,
 } from './agent-collaboration-utils'
-import { assertEnabledModelForChannel, listEnabledAgentModelsForChannel } from './agent-model-selection'
+import { listEnabledAgentModelChannels, resolveAgentModelTarget } from './agent-model-selection'
+import { getChannelById } from './channel-manager'
 import { serializePiToolResultPayload } from './adapters/pi-tool-result-json'
 
 interface CollaborationToolContext {
@@ -251,6 +252,8 @@ interface DelegateAgentArgs {
   task: string
   expectedOutput?: string
   permissionMode?: PromaPermissionMode
+  /** 目标渠道；省略时按父渠道/模型唯一性解析。 */
+  channelId?: string
   modelId?: string
   /** 子会话的目标思考强度；未传入时保持新会话默认值。 */
   thinkingLevel?: AgentThinkingLevel
@@ -259,6 +262,7 @@ interface DelegateAgentArgs {
 interface StartDelegationResult {
   record: DelegationRecord
   effectivePermissionMode: PromaPermissionMode
+  effectiveChannelId: string
   effectiveModelId?: string
   configuredThinkingLevel: AgentThinkingLevel
 }
@@ -266,6 +270,7 @@ interface StartDelegationResult {
 interface PiDelegationToolResult {
   delegationId: string
   effectivePermissionMode: PromaPermissionMode
+  effectiveChannelId: string
   effectiveModelId?: string
   configuredThinkingLevel: AgentThinkingLevel
 }
@@ -392,6 +397,7 @@ function getDelegationSummary(record: DelegationRecord): Record<string, unknown>
     parentSessionId: record.parentSessionId,
     childSessionId: record.childSessionId,
     channelId: record.channelId,
+    channelName: getChannelName(record.channelId),
     modelId: record.modelId,
     ...getThinkingLevelSummary(getAgentSessionMeta(record.childSessionId)?.reasoningLevel ?? record.thinkingLevel),
     title: record.title,
@@ -420,6 +426,7 @@ function listKnownDelegations(parentSessionId: string): Array<Record<string, unk
       parentSessionId,
       childSessionId: session.id,
       channelId: session.channelId,
+      channelName: session.channelId ? getChannelName(session.channelId) : undefined,
       modelId: session.modelId,
       ...getThinkingLevelSummary(session.reasoningLevel),
       title: session.title,
@@ -457,6 +464,7 @@ function getDelegationResult(parentSessionId: string, delegationId: string): Rec
     parentSessionId: session.parentSessionId ?? parentSessionId,
     childSessionId: session.id,
     channelId: session.channelId,
+    channelName: session.channelId ? getChannelName(session.channelId) : undefined,
     modelId: session.modelId,
     ...getThinkingLevelSummary(session.reasoningLevel),
     title: session.title,
@@ -639,6 +647,12 @@ async function waitForLiveRecords(
   }
 }
 
+/** 渠道名仅用于结果展示，渠道被删除时返回 undefined。 */
+function getChannelName(channelId: string | undefined): string | undefined {
+  if (!channelId) return undefined
+  return getChannelById(channelId)?.name
+}
+
 function getCurrentParentPermissionMode(
   parent: AgentSessionMeta | undefined,
   fallback: PromaPermissionMode | undefined,
@@ -649,23 +663,38 @@ function getCurrentParentPermissionMode(
 
 function getAvailableAgentModels(ctx: CollaborationToolContext): Record<string, unknown> {
   const currentModelId = ctx.modelId?.trim() || undefined
-  const summary = listEnabledAgentModelsForChannel(ctx.channelId, '读取协作子会话可用模型')
+  const channels = listEnabledAgentModelChannels('读取协作子会话可用模型')
+  const parentChannel = channels.find((channel) => channel.channelId === ctx.channelId)
+  const parentModels = parentChannel?.models ?? []
+  const totalModelCount = channels.reduce((sum, channel) => sum + channel.models.length, 0)
   return {
-    channelId: summary.channelId,
-    channelName: summary.channelName,
-    provider: summary.provider,
+    channelId: ctx.channelId,
+    channelName: parentChannel?.channelName,
     currentModelId,
     currentModelAvailable: currentModelId
-      ? summary.models.some((model) => model.id === currentModelId)
+      ? parentModels.some((model) => model.id === currentModelId)
       : false,
-    models: summary.models.map((model) => ({
+    // models 保持父渠道视图以兼容旧调用；跨渠道选择读 channels。
+    models: parentModels.map((model) => ({
       ...model,
       current: model.id === currentModelId,
+      channelId: ctx.channelId,
     })),
-    modelCount: summary.models.length,
-    note: summary.models.length > 0
-      ? '创建协作子会话时，可从 models[].id 中选择 modelId；不传则继承 currentModelId。'
-      : '当前渠道没有启用的 Agent 模型，请先在渠道设置中启用模型。',
+    modelCount: parentModels.length,
+    channels: channels.map((channel) => ({
+      channelId: channel.channelId,
+      channelName: channel.channelName,
+      provider: channel.provider,
+      parent: channel.channelId === ctx.channelId,
+      models: channel.models.map((model) => ({
+        ...model,
+        current: channel.channelId === ctx.channelId && model.id === currentModelId,
+      })),
+    })),
+    totalModelCount,
+    note: totalModelCount > 0
+      ? '创建协作子会话时可用 models[].id 或 channels[].models[].id 指定 modelId；同一模型名出现在多个渠道时必须同时传 channelId。不传 modelId 则继承 currentModelId 与当前渠道。'
+      : '当前没有已启用渠道的可用 Agent 模型，请先在渠道设置中启用模型。',
   }
 }
 
@@ -713,17 +742,20 @@ function startDelegation(
     args.permissionMode,
   )
   const thinkingLevel = assertThinkingLevel(args.thinkingLevel)
-  const effectiveModelId = args.modelId !== undefined
-    ? assertEnabledModelForChannel({
-        channelId: ctx.channelId,
-        modelId: args.modelId,
-        purpose: '创建协作子会话',
-      })
-    : ctx.modelId?.trim() || undefined
+  // 子会话允许跨渠道选模型：同一网关按协议拆成多个渠道时，模型归属不应绑定父渠道。
+  const target = resolveAgentModelTarget({
+    parentChannelId: ctx.channelId,
+    parentModelId: ctx.modelId?.trim() || undefined,
+    channelId: args.channelId,
+    modelId: args.modelId,
+    purpose: '创建协作子会话',
+  })
+  const effectiveChannelId = target.channelId
+  const effectiveModelId = target.modelId
 
   const { completion, resolveCompletion } = createDelegationCompletion()
 
-  const child = createAgentSession(title, ctx.channelId, ctx.workspaceId, effectiveModelId)
+  const child = createAgentSession(title, effectiveChannelId, ctx.workspaceId, effectiveModelId)
   const childThinkingLevel: AgentThinkingLevel = thinkingLevel ?? child.reasoningLevel ?? 'high'
   const rootSessionId = parent?.rootSessionId ?? parent?.id ?? ctx.sessionId
   updateAgentSessionMeta(child.id, {
@@ -743,7 +775,7 @@ function startDelegation(
     delegationId,
     parentSessionId: ctx.sessionId,
     childSessionId: child.id,
-    channelId: ctx.channelId,
+    channelId: effectiveChannelId,
     modelId: effectiveModelId,
     thinkingLevel: childThinkingLevel,
     title,
@@ -770,7 +802,7 @@ function startDelegation(
     {
       sessionId: child.id,
       userMessage: prompt,
-      channelId: ctx.channelId,
+      channelId: effectiveChannelId,
       modelId: effectiveModelId,
       workspaceId: ctx.workspaceId,
       permissionModeOverride: permissionMode,
@@ -801,6 +833,7 @@ function startDelegation(
   return {
     record,
     effectivePermissionMode: permissionMode,
+    effectiveChannelId,
     effectiveModelId,
     configuredThinkingLevel: childThinkingLevel,
   }
@@ -842,6 +875,7 @@ export function buildPiCollaborationTools(
     role: roleType,
     task: Type.String({ description: '发送给子 Agent 的完整任务说明' }),
     expectedOutput: Type.Optional(Type.String({ description: '希望子 Agent 最终返回的格式或要点' })),
+    channelId: Type.Optional(Type.String({ description: '可选目标渠道 ID；跨渠道选择模型或模型名在多个渠道存在时必填' })),
     modelId: Type.Optional(Type.String({ description: '可选目标模型 ID' })),
     thinkingLevel: thinkingLevelType,
   })
@@ -858,7 +892,7 @@ export function buildPiCollaborationTools(
     sdk.defineTool({
       name: 'mcp__collaboration__list_available_agent_models',
       label: '列出可用模型',
-      description: '列出当前父会话渠道下已启用、可用于协作子 Agent 的模型。需要给 delegate_agent/delegate_agents 指定 modelId 前应先调用此工具。',
+      description: '列出所有已启用渠道下已启用、可用于协作子 Agent 的模型（models 为父渠道视图，channels 为全渠道分组）。需要给 delegate_agent/delegate_agents 指定其他渠道的模型前应先调用此工具确认 channelId。',
       parameters: Type.Object({}),
       async execute() {
         return piJsonResult(getAvailableAgentModels(ctx))
@@ -895,6 +929,7 @@ export function buildPiCollaborationTools(
           return {
             delegationId: started.record.delegationId,
             effectivePermissionMode: started.effectivePermissionMode,
+            effectiveChannelId: started.effectiveChannelId,
             effectiveModelId: started.effectiveModelId,
             configuredThinkingLevel: started.configuredThinkingLevel,
           }
@@ -905,6 +940,7 @@ export function buildPiCollaborationTools(
           status: 'started',
           delegation: getDelegationResult(ctx.sessionId, created.delegationId),
           effectivePermissionMode: created.effectivePermissionMode,
+          effectiveChannelId: created.effectiveChannelId,
           effectiveModelId: created.effectiveModelId,
           configuredThinkingLevel: created.configuredThinkingLevel,
           note: '子会话已启动但尚未完成，不影响主会话收敛；不得声称已保存。需要结果时可按 delegationId 查询或等待。',
@@ -914,12 +950,13 @@ export function buildPiCollaborationTools(
     sdk.defineTool({
       name: 'mcp__collaboration__delegate_agent',
       label: '委派子 Agent',
-      description: '创建一个真实可见的 Proma 协作子 Agent 会话来并行处理独立子任务。可选 thinkingLevel 指定子会话首轮思考强度；模型不支持时运行时会安全归一化。返回中的 configuredThinkingLevel/thinkingLevel 表示配置/请求值，不代表模型 capability normalization 后的实际运行档位。委派只表示子会话已启动。',
+      description: '创建一个真实可见的 Proma 协作子 Agent 会话来并行处理独立子任务。可选 channelId + modelId 指定子会话使用其他渠道的模型（模型名在多个渠道存在时必须同时传 channelId），不传则继承父会话渠道与模型。可选 thinkingLevel 指定子会话首轮思考强度；模型不支持时运行时会安全归一化。返回中的 configuredThinkingLevel/thinkingLevel 表示配置/请求值，不代表模型 capability normalization 后的实际运行档位。委派只表示子会话已启动。',
       parameters: Type.Object({
         title: Type.Optional(Type.String({ description: '子会话标题' })),
         role: roleType,
         task: Type.String({ description: '发送给子 Agent 的完整任务说明，必须自包含必要上下文' }),
         expectedOutput: Type.Optional(Type.String({ description: '希望子 Agent 最终返回的格式或要点' })),
+        channelId: Type.Optional(Type.String({ description: '可选目标渠道 ID；跨渠道选择模型或模型名在多个渠道存在时必填' })),
         modelId: Type.Optional(Type.String({ description: '可选目标模型 ID' })),
         thinkingLevel: thinkingLevelType,
       }),
@@ -931,6 +968,7 @@ export function buildPiCollaborationTools(
           return {
             delegationId: created.record.delegationId,
             effectivePermissionMode: created.effectivePermissionMode,
+            effectiveChannelId: created.effectiveChannelId,
             effectiveModelId: created.effectiveModelId,
             configuredThinkingLevel: created.configuredThinkingLevel,
           }
@@ -938,6 +976,7 @@ export function buildPiCollaborationTools(
         return piJsonResult({
           delegation: getDelegationResult(ctx.sessionId, result.delegationId),
           effectivePermissionMode: result.effectivePermissionMode,
+          effectiveChannelId: result.effectiveChannelId,
           effectiveModelId: result.effectiveModelId,
           configuredThinkingLevel: result.configuredThinkingLevel,
           note: '子会话已启动，尚未完成或回传结果。记录 delegationId；如果本轮回复、决策或交付依赖它，必须在回复前调用 wait_for_delegations 收敛。仅在父会话还有完全独立的工作时才继续推进。',
@@ -947,7 +986,7 @@ export function buildPiCollaborationTools(
     sdk.defineTool({
       name: 'mcp__collaboration__delegate_agents',
       label: '批量委派子 Agent',
-      description: '批量创建多个真实可见的 Proma 协作子 Agent 会话。每个 item 可独立指定首轮 thinkingLevel；模型不支持时运行时会安全归一化。返回中的 configuredThinkingLevels/delegations[].thinkingLevel 表示各项配置/请求值，不代表模型 capability normalization 后的实际运行档位。',
+      description: '批量创建多个真实可见的 Proma 协作子 Agent 会话。每个 item 可独立指定 channelId/modelId 与首轮 thinkingLevel，因此可让不同子会话跑不同渠道的模型；模型不支持时运行时会安全归一化。返回中的 configuredThinkingLevels/delegations[].thinkingLevel 表示各项配置/请求值，不代表模型 capability normalization 后的实际运行档位。',
       parameters: Type.Object({
         sharedContext: Type.Optional(Type.String({ description: '批量子任务共用背景' })),
         items: Type.Array(delegateItemType, { description: '要创建的子会话列表，最多 50 个' }),
@@ -972,6 +1011,7 @@ export function buildPiCollaborationTools(
               created.push({
                 delegationId: started.record.delegationId,
                 effectivePermissionMode: started.effectivePermissionMode,
+                effectiveChannelId: started.effectiveChannelId,
                 effectiveModelId: started.effectiveModelId,
                 configuredThinkingLevel: started.configuredThinkingLevel,
               })
@@ -993,6 +1033,7 @@ export function buildPiCollaborationTools(
           })),
           effectiveModels: batch.created.map((item) => ({
             delegationId: item.delegationId,
+            channelId: item.effectiveChannelId,
             modelId: item.effectiveModelId,
           })),
           configuredThinkingLevels: batch.created.map((item) => ({
