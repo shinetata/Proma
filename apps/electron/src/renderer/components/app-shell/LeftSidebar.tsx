@@ -2288,7 +2288,6 @@ export function LeftSidebar({ width, noTransition, utilityRailOnly = false, comp
         estimateSize: 38,
         content: (
           <div
-            className="ml-7"
             onDragOver={projectWorkspaceId ? (event) => handleProjectDragOver(event, projectWorkspaceId) : undefined}
             onDragLeave={projectWorkspaceId ? handleProjectDragLeave : undefined}
             onDrop={projectWorkspaceId ? (event) => handleProjectDrop(event, projectWorkspaceId) : undefined}
@@ -2329,7 +2328,7 @@ export function LeftSidebar({ width, noTransition, utilityRailOnly = false, comp
             content: (
               <div
                 className={cn(
-                  'ml-7 border-l border-foreground/10 pl-2',
+                  'ml-3 border-l border-foreground/10 pl-2',
                   childIndex === 0 && 'pt-0.5',
                 )}
                 onDragOver={projectWorkspaceId ? (event) => handleProjectDragOver(event, projectWorkspaceId) : undefined}
@@ -2517,7 +2516,7 @@ export function LeftSidebar({ width, noTransition, utilityRailOnly = false, comp
           rows.push({
             id: `agent-project-empty-${group.workspace.id}`,
             estimateSize: 28,
-            content: <div className="ml-[38px] py-0.5 text-[12px] text-muted-foreground/75 select-none">暂无会话</div>,
+            content: <div className="ml-[26px] py-0.5 text-[12px] text-muted-foreground/75 select-none">暂无会话</div>,
           })
         } else {
           for (const item of visible.sessions) pushSessionTreeRows(item, true, group.workspace.id)
@@ -2526,7 +2525,7 @@ export function LeftSidebar({ width, noTransition, utilityRailOnly = false, comp
               id: `agent-project-controls-${group.workspace.id}`,
               estimateSize: 34,
               content: (
-                <div className="ml-7 flex items-center gap-0.5 pt-0.5">
+                <div className="ml-[18px] flex items-center gap-0.5 pt-0.5">
                   {visible.hiddenCount > 0 && (
                     <Tooltip>
                       <TooltipTrigger asChild>
@@ -3681,6 +3680,22 @@ const AgentSessionItem = React.memo(function AgentSessionItem({
     />
   )
 
+  // 固定 10px 的状态槽（与商业版一致）：idle 时留空占位，保证所有会话标题左端对齐
+  const statusSlot = (
+    <span className="flex w-2.5 flex-shrink-0 items-center justify-center">
+      {indicatorStatus === 'idle' ? (
+        <span aria-hidden="true" className="size-2 rounded-full bg-transparent" />
+      ) : (
+        <span
+          role="img"
+          aria-label={SESSION_STATUS_DOT_LABEL[indicatorStatus]}
+          title={SESSION_STATUS_DOT_LABEL[indicatorStatus]}
+          className={cn('size-2 rounded-full', SESSION_STATUS_DOT_CLASS[indicatorStatus])}
+        />
+      )}
+    </span>
+  )
+
   const starButton = (
     <SafeTooltip content={session.starred ? '取消收藏' : '收藏会话（不会被自动归档）'} side="top">
       <button
@@ -3748,7 +3763,7 @@ const AgentSessionItem = React.memo(function AgentSessionItem({
             containIntrinsicSize: layout === 'favorite' ? 'auto var(--sidebar-favorite-content-height,40px)' : 'auto 22px',
           }}
           className={cn(
-            'session-quick-switch-row group relative w-full min-h-[var(--sidebar-session-row-height,38px)] flex items-center gap-1.5 rounded-md py-[var(--sidebar-row-padding,8px)] pl-2.5 pr-1.5 transition-colors duration-100 titlebar-no-drag text-left',
+            'session-quick-switch-row group relative w-full min-h-[var(--sidebar-session-row-height,38px)] flex items-center gap-1.5 rounded-md py-[var(--sidebar-row-padding,8px)] pl-1 pr-1.5 transition-colors duration-100 titlebar-no-drag text-left',
             layout === 'favorite' && 'favorite-session-row',
             !editing && 'cursor-grab active:cursor-grabbing',
             active && 'agent-session-item-active',
@@ -3784,10 +3799,10 @@ const AgentSessionItem = React.memo(function AgentSessionItem({
               </div>
             ) : editing ? titleNode : (
               <div className={cn(
-                'flex items-center gap-1.5 truncate text-[length:calc(15px+var(--reading-font-size-offset,0px))] font-medium leading-5',
+                'flex items-center gap-1 truncate text-[length:calc(15px+var(--reading-font-size-offset,0px))] font-medium leading-5',
                 active ? 'text-foreground' : 'text-foreground/90',
               )}>
-                {statusDot}
+                {statusSlot}
                 {leadingIcons}
                 {titleNode}
                 {starButton}
