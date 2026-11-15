@@ -21,6 +21,7 @@ import {
   ArrowLeft,
   Keyboard,
   Mic,
+  Monitor,
   HardDriveDownload,
   HardDrive,
   History,
@@ -61,6 +62,7 @@ import { VoiceInputSettings } from "./VoiceInputSettings";
 import { MigrationSettings } from "./MigrationSettings";
 import { StorageSettings } from "./StorageSettings";
 import { OnboardingSettings } from "./OnboardingSettings";
+import { ComputerUseSettings } from "./ComputerUseSettings";
 import { useOpenSession } from '@/hooks/useOpenSession'
 
 /** 设置 Tab 定义 */
@@ -74,6 +76,7 @@ interface TabItem {
 const BASE_TABS: TabItem[] = [
   { id: "general", label: "通用设置", icon: <Settings size={16} /> },
   { id: "channels", label: "模型配置", icon: <Radio size={16} /> },
+  { id: "computer-use", label: "Computer Use", icon: <Monitor size={16} /> },
 ];
 
 const BOTS_TAB: TabItem = {
@@ -129,6 +132,8 @@ function renderTabContent(tab: SettingsTab): React.ReactElement {
       return <MigrationSettings />;
     case "storage":
       return <StorageSettings />;
+    case "computer-use":
+      return <ComputerUseSettings />;
     case "onboarding":
       return <OnboardingSettings />;
     default:
