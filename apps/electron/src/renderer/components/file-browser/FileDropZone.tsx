@@ -7,13 +7,7 @@
 
 import * as React from 'react'
 import { toast } from 'sonner'
-import { Paperclip, FolderPlus, Loader2, Plus } from 'lucide-react'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
+import { Paperclip, FolderPlus, Loader2 } from 'lucide-react'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { fileToBase64, formatFileNames } from '@/lib/file-utils'
@@ -27,11 +21,9 @@ interface FileDropZoneProps {
   onFilesAttached?: (filePaths: string[]) => Promise<void> | void
   onAttachFolder: () => void
   onFoldersDropped: (folderPaths: string[]) => void
-  /** 紧凑模式：单个「+」按钮与下拉菜单，用于内联预览的文件列表顶栏（商业版 b_ compact）。 */
-  compact?: boolean
 }
 
-export function FileDropZone({ workspaceSlug, sessionId, target = 'session', onFilesUploaded, onFilesAttached, onAttachFolder, onFoldersDropped, compact = false }: FileDropZoneProps): React.ReactElement {
+export function FileDropZone({ workspaceSlug, sessionId, target = 'session', onFilesUploaded, onFilesAttached, onAttachFolder, onFoldersDropped }: FileDropZoneProps): React.ReactElement {
   const [isDragOver, setIsDragOver] = React.useState<'left' | 'right' | null>(null)
   const [isUploading, setIsUploading] = React.useState(false)
 
@@ -283,44 +275,6 @@ export function FileDropZone({ workspaceSlug, sessionId, target = 'session', onF
       e.preventDefault()
       fn()
     }
-  }
-
-  if (compact) {
-    return (
-      <DropdownMenu>
-        <Tooltip open={isDragOver ? false : undefined}>
-          <TooltipTrigger asChild>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                disabled={isUploading}
-                aria-label={isUploading ? '正在上传文件' : '添加文件或文件夹'}
-                className={cn(
-                  'flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted disabled:opacity-50',
-                  isDragOver && 'bg-primary/15 ring-2 ring-primary/50',
-                )}
-                onDragOver={(e) => handleDragOver(e, 'left')}
-                onDragLeave={handleDragLeave}
-                onDrop={(e) => void handleDrop(e, 'auto')}
-              >
-                {isUploading ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
-              </button>
-            </DropdownMenuTrigger>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">添加文件或文件夹，也可拖到此处</TooltipContent>
-        </Tooltip>
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem onSelect={() => void handleSelectFiles()}>
-            <Paperclip className="size-4" />
-            添加文件
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={onAttachFolder}>
-            <FolderPlus className="size-4" />
-            附加文件夹
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    )
   }
 
   return (

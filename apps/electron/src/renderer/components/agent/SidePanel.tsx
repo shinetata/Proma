@@ -733,34 +733,7 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
     }
   }, [attachSessionFile])
 
-  // === 工作区级：附加/移除目录 ===
-
-  const attachWorkspaceDir = React.useCallback(async (dirPath: string) => {
-    if (!workspaceSlug || !currentWorkspaceId) return
-    const updated = await window.electronAPI.attachWorkspaceDirectory({ workspaceSlug, directoryPath: dirPath })
-    setWsAttachedDirsMap((prev) => {
-      const map = new Map(prev)
-      map.set(currentWorkspaceId, updated)
-      return map
-    })
-  }, [workspaceSlug, currentWorkspaceId, setWsAttachedDirsMap])
-
-  const handleAttachWorkspaceFolder = React.useCallback(async () => {
-    try {
-      const result = await window.electronAPI.openFolderDialog()
-      if (result) await attachWorkspaceDir(result.path)
-    } catch (error) {
-      console.error('[SidePanel] 附加项目文件夹失败:', error)
-    }
-  }, [attachWorkspaceDir])
-
-  const handleWorkspaceFoldersDropped = React.useCallback(async (folderPaths: string[]) => {
-    for (const dirPath of folderPaths) {
-      try { await attachWorkspaceDir(dirPath) } catch (error) {
-        console.error('[SidePanel] 拖拽附加项目文件夹失败:', error)
-      }
-    }
-  }, [attachWorkspaceDir])
+  // === 工作区级：移除目录/文件 ===
 
   const handleDetachWorkspaceDirectory = React.useCallback(async (dirPath: string) => {
     if (!workspaceSlug || !currentWorkspaceId) return
@@ -775,25 +748,6 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
       console.error('[SidePanel] 移除工作区附加目录失败:', error)
     }
   }, [workspaceSlug, currentWorkspaceId, setWsAttachedDirsMap])
-
-
-  const attachWorkspaceFile = React.useCallback(async (filePath: string) => {
-    if (!workspaceSlug || !currentWorkspaceId) return
-    const updated = await window.electronAPI.attachWorkspaceFile({ workspaceSlug, filePath })
-    setWsAttachedFilesMap((prev) => {
-      const map = new Map(prev)
-      map.set(currentWorkspaceId, updated)
-      return map
-    })
-  }, [workspaceSlug, currentWorkspaceId, setWsAttachedFilesMap])
-
-  const handleWorkspaceFilesAttached = React.useCallback(async (filePaths: string[]) => {
-    for (const filePath of filePaths) {
-      try { await attachWorkspaceFile(filePath) } catch (error) {
-        console.error('[SidePanel] 附加项目文件失败:', error)
-      }
-    }
-  }, [attachWorkspaceFile])
 
   const handleDetachWorkspaceFile = React.useCallback(async (filePath: string) => {
     if (!workspaceSlug || !currentWorkspaceId) return
@@ -1814,17 +1768,6 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
                   onFilesAttached={handleSessionFilesAttached}
                   onAttachFolder={handleAttachSessionFolder}
                   onFoldersDropped={handleSessionFoldersDropped}
-                />
-              )}
-              {!inPreviewList && workspaceSlug && showProjectFileRoot && (
-                <FileDropZone
-                  compact
-                  workspaceSlug={workspaceSlug}
-                  target="workspace"
-                  onFilesUploaded={handleFilesUploaded}
-                  onFilesAttached={handleWorkspaceFilesAttached}
-                  onAttachFolder={handleAttachWorkspaceFolder}
-                  onFoldersDropped={handleWorkspaceFoldersDropped}
                 />
               )}
             </PersistentFileScrollArea>
