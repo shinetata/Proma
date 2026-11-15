@@ -104,9 +104,15 @@ mac:
     # EventKit N-API bridge 在 Electron main 进程内执行，确保 TCC 归属 Proma.app。
     - from: resources/eventkit/macos-eventkit.node
       to: eventkit/macos-eventkit.node
+    # Apple Vision 本地 OCR helper：ComputerUseReadText 调用，避开图片外传。
+    # 它只读 stdin 的 JSON 并输出文字框，不继承 Proma 的 TCC 授权，
+    # 因此屏幕采集仍需 Proma 自身的屏幕录制权限。
+    - from: resources/apple-vision/macos-vision-helper
+      to: apple-vision/macos-vision-helper
   binaries:
     - resources/agent-island/macos-agent-island-helper
     - resources/eventkit/macos-eventkit.node
+    - resources/apple-vision/macos-vision-helper
     - resources/officecli/officecli
   hardenedRuntime: true
   gatekeeperAssess: false

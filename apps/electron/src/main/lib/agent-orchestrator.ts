@@ -86,6 +86,9 @@ import {
 import { generateCodexTitle } from './adapters/pi-codex-title-generator'
 import { createFallbackTitle, sanitizeGeneratedTitle, TITLE_PROMPT } from './title-generation'
 import { browserController } from './browser-controller'
+import { computerUsePreview, buildComputerUsePreviewTool } from './computer-use-preview'
+import { createComputerUseVisionTools } from './computer-use-vision'
+import { getBundledResourcesDir } from './app-icon'
 import { isPromaCloudWebResearchAvailable } from './proma-cloud-config'
 import { resolveRuntimeAdditionalDirectories } from './agent-orchestrator-vault-access'
 
@@ -1048,6 +1051,10 @@ export class AgentOrchestrator {
     let workspaceSlug: string | undefined
     let workspace: import('@proma/shared').AgentWorkspace | undefined
 
+    // 每次 run 一个 owner：同一 session 的并行 run 不会互相抢预览。
+    // 在 try 之前创建，才能让 finally 里的收尾也能引用到它。
+    const previewOwner = Symbol(sessionId)
+
     try {
       console.log(`[Agent 编排] 启动 Pi runtime — 模型: ${modelId || DEFAULT_MODEL_ID}, resume: ${existingSdkSessionId ?? '无'}`)
 
@@ -1447,7 +1454,13 @@ export class AgentOrchestrator {
           event: { type: 'context_window', contextWindow },
         })
       }
-      const piCustomTools = [...piBuiltinTools, ...piMcpTools, ...(extensions.piCustomTools ?? [])]
+      // Computer Use 工具只在本机真能操作时出现：视觉工具需要随包的 Apple Vision helper，
+      // 预览工具无条件提供（驱动缺失时它会自行报错并让 Agent 退回原链路）。
+      const computerUseTools: ToolDefinition[] = [
+        ...createComputerUseVisionTools(join(getBundledResourcesDir(), 'apple-vision', 'macos-vision-helper')),
+        buildComputerUsePreviewTool(sessionId, previewOwner),
+      ]
+      const piCustomTools = [...computerUseTools, ...piBuiltinTools, ...piMcpTools, ...(extensions.piCustomTools ?? [])]
       let githubCopilotCredentialsSnapshot = githubCopilotOAuthCredentials
       const queryOptions: PiAgentQueryOptions = {
         sessionId,
@@ -2144,6 +2157,9 @@ export class AgentOrchestrator {
       failRun(recoveryFailure, getAgentSessionMessages(sessionId), { startedAt: streamStartedAt })
 
     } finally {
+      // 轮次结束（含失败与用户停止）就结束本轮的预览：留着会让右侧面板继续显示
+      // 一个没人维护的旧画面，而下一轮的 owner 又不同，无法接管。
+      computerUsePreview.finish(previewOwner)
       // 只在 generation 匹配时才清理，防止旧流的 finally 误删新流的注册
       releaseActiveRun()
       permissionService.clearSessionPending(sessionId)
@@ -2160,6 +2176,9 @@ export class AgentOrchestrator {
    * 再调用 adapter.abort() 中止底层 SDK 进程。
    */
   stop(sessionId: string, stopBeforeRun = false): void | Promise<void> {
+    // 停止时立即结束该会话的预览：驱动采集会话要尽快释放，
+    // 不能让用户关掉任务后仍有一个窗口在被持续抓帧。
+    computerUsePreview.finishSession(sessionId)
     const runGeneration = this.activeSessions.get(sessionId)
     this.activeSessions.delete(sessionId)
     this.activeSessionStartedAt.delete(sessionId)

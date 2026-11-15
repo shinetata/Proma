@@ -6,7 +6,7 @@
  */
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import { IPC_CHANNELS, CHANNEL_IPC_CHANNELS, LEGACY_CHAT_IPC_CHANNELS, FILE_RESOURCE_IPC_CHANNELS, AGENT_IPC_CHANNELS, ENVIRONMENT_IPC_CHANNELS, INSTALLER_IPC_CHANNELS, PROXY_IPC_CHANNELS, GITHUB_RELEASE_IPC_CHANNELS, FEISHU_IPC_CHANNELS, DINGTALK_IPC_CHANNELS, SLACK_IPC_CHANNELS, WECHAT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, VAULT_IPC_CHANNELS, AGENT_ISLAND_IPC_CHANNELS, TERMINAL_IPC_CHANNELS, PROMA_CLOUD_IPC_CHANNELS,
+import { IPC_CHANNELS, CHANNEL_IPC_CHANNELS, LEGACY_CHAT_IPC_CHANNELS, FILE_RESOURCE_IPC_CHANNELS, AGENT_IPC_CHANNELS, ENVIRONMENT_IPC_CHANNELS, INSTALLER_IPC_CHANNELS, PROXY_IPC_CHANNELS, GITHUB_RELEASE_IPC_CHANNELS, FEISHU_IPC_CHANNELS, DINGTALK_IPC_CHANNELS, SLACK_IPC_CHANNELS, WECHAT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, VAULT_IPC_CHANNELS, AGENT_ISLAND_IPC_CHANNELS, TERMINAL_IPC_CHANNELS, PROMA_CLOUD_IPC_CHANNELS, COMPUTER_USE_IPC_CHANNELS,
 } from '@proma/shared'
 import { USER_PROFILE_IPC_CHANNELS, SETTINGS_IPC_CHANNELS, SCRATCH_PAD_IPC_CHANNELS, APP_ICON_IPC_CHANNELS, DOCK_BADGE_IPC_CHANNELS, STORAGE_IPC_CHANNELS } from '../types'
 import type {
@@ -182,6 +182,8 @@ import type {
   TerminalOutputAck,
   TerminalSnapshot,
   TerminalExitEvent,
+  ComputerUseInstallationState,
+  ComputerUsePreviewSnapshot,
 } from '@proma/shared'
 import type {
   UserProfile,
@@ -1300,6 +1302,21 @@ export interface ElectronAPI {
     markSessionViewed: (sessionId: string) => Promise<void>
   }
 
+  // ===== Computer Use =====
+
+  /** 查询本机 Cua Driver 安装与版本状态。 */
+  computerUse: {
+    getInstallationStatus: () => Promise<ComputerUseInstallationState>
+    getPreview: (sessionId: string, capture: boolean) => Promise<ComputerUsePreviewSnapshot | null>
+    retryPreview: (sessionId: string, id: string) => Promise<ComputerUsePreviewSnapshot | null>
+    dismissPreview: (sessionId: string, id: string) => Promise<void>
+    activatePreview: (sessionId: string, id: string) => Promise<void>
+    /** 为实时预览登记一次性屏幕采集授权；仅主窗口主 frame 可用。 */
+    prepareStream: (sessionId: string, id: string) => Promise<void>
+    /** 实时流不可用时退回截图预览。 */
+    fallbackStream: (sessionId: string, id: string) => Promise<ComputerUsePreviewSnapshot | null>
+  }
+
   // ===== Windows Agent Island =====
 
   /** Windows: 主进程委托渲染进程播放提示音 */
@@ -1726,6 +1743,32 @@ const electronAPI: ElectronAPI = {
 
   testPromaCloudConnection: (input?: PromaCloudConnectionTestInput) => {
     return ipcRenderer.invoke(PROMA_CLOUD_IPC_CHANNELS.TEST_CONNECTION, input)
+  },
+
+  // ===== Computer Use（桌面操作预览）=====
+  // 预览状态只存于主进程；这里只转发查询与操作，不缓存、不推导。
+  computerUse: {
+    getInstallationStatus: (): Promise<ComputerUseInstallationState> => {
+      return ipcRenderer.invoke(COMPUTER_USE_IPC_CHANNELS.GET_INSTALLATION_STATUS)
+    },
+    getPreview: (sessionId: string, capture: boolean): Promise<ComputerUsePreviewSnapshot | null> => {
+      return ipcRenderer.invoke(COMPUTER_USE_IPC_CHANNELS.GET_PREVIEW, sessionId, capture)
+    },
+    retryPreview: (sessionId: string, id: string): Promise<ComputerUsePreviewSnapshot | null> => {
+      return ipcRenderer.invoke(COMPUTER_USE_IPC_CHANNELS.RETRY_PREVIEW, sessionId, id)
+    },
+    dismissPreview: (sessionId: string, id: string): Promise<void> => {
+      return ipcRenderer.invoke(COMPUTER_USE_IPC_CHANNELS.DISMISS_PREVIEW, sessionId, id)
+    },
+    activatePreview: (sessionId: string, id: string): Promise<void> => {
+      return ipcRenderer.invoke(COMPUTER_USE_IPC_CHANNELS.ACTIVATE_PREVIEW, sessionId, id)
+    },
+    prepareStream: (sessionId: string, id: string): Promise<void> => {
+      return ipcRenderer.invoke(COMPUTER_USE_IPC_CHANNELS.PREPARE_STREAM, sessionId, id)
+    },
+    fallbackStream: (sessionId: string, id: string): Promise<ComputerUsePreviewSnapshot | null> => {
+      return ipcRenderer.invoke(COMPUTER_USE_IPC_CHANNELS.FALLBACK_STREAM, sessionId, id)
+    },
   },
 
   // Agent 会话管理

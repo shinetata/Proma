@@ -69,3 +69,6 @@ export * from './vault'
 
 // Proma Cloud 联网检索配置相关类型
 export * from './proma-cloud'
+
+// Computer Use（桌面操作驱动、窗口预览与文字识别）相关类型
+export * from './computer-use'

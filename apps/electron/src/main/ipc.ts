@@ -10,7 +10,7 @@ import { existsSync, realpathSync, readFileSync, writeFileSync, mkdirSync, statS
 import { realpath, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
-import { IPC_CHANNELS, CHANNEL_IPC_CHANNELS, LEGACY_CHAT_IPC_CHANNELS, FILE_RESOURCE_IPC_CHANNELS, AGENT_IPC_CHANNELS, AGENT_ISLAND_IPC_CHANNELS, ENVIRONMENT_IPC_CHANNELS, INSTALLER_IPC_CHANNELS, PROXY_IPC_CHANNELS, GITHUB_RELEASE_IPC_CHANNELS, FEISHU_IPC_CHANNELS, DINGTALK_IPC_CHANNELS, SLACK_IPC_CHANNELS, WECHAT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, VAULT_IPC_CHANNELS, PLANNING_CONFLICT_ERROR, MAX_ATTACHMENT_SIZE, isPromaPermissionMode, isPromaNarrationMode, normalizePathForCompare, removeMcpServerFromConfig, TERMINAL_IPC_CHANNELS, PROMA_CLOUD_IPC_CHANNELS } from '@proma/shared'
+import { IPC_CHANNELS, CHANNEL_IPC_CHANNELS, LEGACY_CHAT_IPC_CHANNELS, FILE_RESOURCE_IPC_CHANNELS, AGENT_IPC_CHANNELS, AGENT_ISLAND_IPC_CHANNELS, ENVIRONMENT_IPC_CHANNELS, INSTALLER_IPC_CHANNELS, PROXY_IPC_CHANNELS, GITHUB_RELEASE_IPC_CHANNELS, FEISHU_IPC_CHANNELS, DINGTALK_IPC_CHANNELS, SLACK_IPC_CHANNELS, WECHAT_IPC_CHANNELS, AUTOMATION_IPC_CHANNELS, PLANNING_IPC_CHANNELS, VAULT_IPC_CHANNELS, PLANNING_CONFLICT_ERROR, MAX_ATTACHMENT_SIZE, isPromaPermissionMode, isPromaNarrationMode, normalizePathForCompare, removeMcpServerFromConfig, TERMINAL_IPC_CHANNELS, PROMA_CLOUD_IPC_CHANNELS, COMPUTER_USE_IPC_CHANNELS } from '@proma/shared'
 import { USER_PROFILE_IPC_CHANNELS, SETTINGS_IPC_CHANNELS, SCRATCH_PAD_IPC_CHANNELS, QUICK_TASK_IPC_CHANNELS, VOICE_DICTATION_IPC_CHANNELS, APP_ICON_IPC_CHANNELS, DOCK_BADGE_IPC_CHANNELS, STORAGE_IPC_CHANNELS, WINDOWS_AGENT_ISLAND_IPC_CHANNELS, TRAY_IPC_CHANNELS } from '../types'
 import type {
   QuickTaskSubmitInput,
@@ -162,6 +162,8 @@ import type {
   BrowserCreateTabInput,
   BrowserPreviewFrame,
   BrowserPreviewInput,
+  ComputerUseInstallationState,
+  ComputerUsePreviewSnapshot,
 } from '@proma/shared'
 import type { UserProfile, AppSettings } from '../types'
 import { getRuntimeStatus, getGitRepoStatus, reinitializeRuntime } from './lib/runtime-init'
@@ -169,6 +171,9 @@ import { browserController } from './lib/browser-controller'
 import { acknowledgeTerminalOutput, closeTerminalsForSession, createTerminal, getTerminalSnapshot, killTerminal, resizeTerminal, writeTerminal } from './lib/terminal-service'
 import { getMainWindow } from './lib/main-window-store'
 import { resolveBrowserProfileKey } from './lib/browser-profile-policy'
+import { computerUsePreview } from './lib/computer-use-preview'
+import { getComputerUseInstallationStatus } from './lib/computer-use-installation'
+import { assertComputerUseStreamSender, prepareComputerUseStream } from './lib/computer-use-stream'
 import { getUnstagedChanges, invalidateGitDiffCache, getFileDiff, getUntrackedContent, revertFile, getDiffContents, listWorktrees, getWorktreeChanges, getMainRepoRoot, getChangesPatch, getGitToplevel } from './lib/git-diff-service'
 import { registerPromaDirectoryPath, registerPromaFilePath } from './lib/local-file-protocol'
 import {
@@ -6338,6 +6343,67 @@ export function registerIpcHandlers(): void {
     async (_, sessionId: unknown): Promise<void> => {
       if (!isNonEmptyString(sessionId)) return
       markAgentIslandSessionViewed(sessionId)
+    }
+  )
+
+  // ===== Computer Use =====
+
+  // 预览由主进程持有唯一状态：renderer 只能查询、重试、关闭或激活已知预览，
+  // 不能自带窗口 ID 去采集，否则受管内容可以诱导 Agent 截取任意窗口。
+  const isPreviewId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200
+
+  ipcMain.handle(
+    COMPUTER_USE_IPC_CHANNELS.GET_INSTALLATION_STATUS,
+    async (): Promise<ComputerUseInstallationState> => getComputerUseInstallationStatus()
+  )
+
+  // 屏幕采集授权只能在主窗口主 frame 内换取，且一次性消费；
+  // 这里先断言调用方身份，再登记 grant，等 getDisplayMedia 回调来取。
+  ipcMain.handle(
+    COMPUTER_USE_IPC_CHANNELS.PREPARE_STREAM,
+    async (event, sessionId: unknown, id: unknown): Promise<void> => {
+      if (!isPreviewId(sessionId) || !isPreviewId(id)) throw new Error('无效预览')
+      prepareComputerUseStream(event, sessionId, id)
+    }
+  )
+
+  ipcMain.handle(
+    COMPUTER_USE_IPC_CHANNELS.FALLBACK_STREAM,
+    async (event, sessionId: unknown, id: unknown): Promise<ComputerUsePreviewSnapshot | null> => {
+      assertComputerUseStreamSender(event)
+      if (!isPreviewId(sessionId) || !isPreviewId(id)) return null
+      return computerUsePreview.fallbackStream(sessionId, id)
+    }
+  )
+
+  ipcMain.handle(
+    COMPUTER_USE_IPC_CHANNELS.GET_PREVIEW,
+    async (_, sessionId: unknown, capture: unknown): Promise<ComputerUsePreviewSnapshot | null> => {
+      if (!isPreviewId(sessionId)) return null
+      return computerUsePreview.get(sessionId, capture === true)
+    }
+  )
+
+  ipcMain.handle(
+    COMPUTER_USE_IPC_CHANNELS.RETRY_PREVIEW,
+    async (_, sessionId: unknown, id: unknown): Promise<ComputerUsePreviewSnapshot | null> => {
+      if (!isPreviewId(sessionId) || !isPreviewId(id)) return null
+      return computerUsePreview.retry(sessionId, id)
+    }
+  )
+
+  ipcMain.handle(
+    COMPUTER_USE_IPC_CHANNELS.DISMISS_PREVIEW,
+    async (_, sessionId: unknown, id: unknown): Promise<void> => {
+      if (isPreviewId(sessionId) && isPreviewId(id)) computerUsePreview.dismiss(sessionId, id)
+    }
+  )
+
+  ipcMain.handle(
+    COMPUTER_USE_IPC_CHANNELS.ACTIVATE_PREVIEW,
+    async (_, sessionId: unknown, id: unknown): Promise<void> => {
+      if (!isPreviewId(sessionId) || !isPreviewId(id)) throw new Error('无效预览')
+      await computerUsePreview.activate(sessionId, id)
     }
   )
 
