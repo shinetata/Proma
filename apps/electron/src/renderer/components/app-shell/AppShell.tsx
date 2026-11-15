@@ -16,7 +16,7 @@ import { leftSidebarWidthAtom } from '@/atoms/sidebar-atoms'
 import { sidebarCollapsedAtom } from '@/atoms/tab-atoms'
 import { clampRightPanelWidth, getRightPanelMaxWidth } from './right-panel-layout'
 import { automationFormAtom } from '@/atoms/automation-atoms'
-import { activeViewAtom, isSidebarPanelView, isUtilityRailOnlyView } from '@/atoms/active-view'
+import { activeViewAtom, isSidebarPanelView, isTabHostView, isUtilityRailOnlyView } from '@/atoms/active-view'
 import { productivityToolsAtom } from '@/atoms/ui-preferences'
 import { useProjectActions } from '@/hooks/useProjectActions'
 import { WorkspaceMemoryChangeObserver } from '@/components/agent-skills/WorkspaceMemoryChangeObserver'
@@ -25,6 +25,8 @@ import { WindowControls } from '@/components/WindowControls'
 import { SettingsPanel } from '@/components/settings/SettingsPanel'
 import { FloatingPreviewDock } from '@/components/preview/floating-preview-shell'
 import { ComputerUsePreviewCard } from '@/components/preview/ComputerUsePreviewCard'
+import { BrowserPreviewCard } from '@/components/preview/BrowserPreviewCard'
+import { TerminalPreviewCard } from '@/components/preview/TerminalPreviewCard'
 import { detectIsWindows } from '@/lib/platform'
 import { SIDEBAR_RAIL_WIDTH } from './sidebar-rail'
 import { getWindowTitlebarContentInsetClass } from '@/lib/window-titlebar-layout'
@@ -412,12 +414,20 @@ export function AppShell(): React.ReactElement {
               <Toaster position="top-right" offset={{ top: 58, right: 12 }} className="agent-history-toaster" />
             </div>
 
-            {/* 浮层预览：Computer Use 正在操作的窗口/桌面实时镜像。
+            {/* 浮层预览：三种卡共用同一个停靠容器，从右下向上堆叠。
                 挂在主区与右侧面板之间，与商业版一致——它属于这两栏之上的浮层，
-                不进入任一侧的排版流，因此右侧面板开合不会把它挤走。 */}
+                不进入任一侧的排版流，因此右侧面板开合不会把它挤走。
+                CU 只管当前会话在操作的桌面；浏览器与终端预览还要排除定时任务表单
+                （表单自带完整编辑区，浮层会遮住它），并限定在带 Tab 的三个视图内。 */}
             {currentSessionId && !settingsOpen && (
               <FloatingPreviewDock>
                 <ComputerUsePreviewCard sessionId={currentSessionId} />
+                {!automationForm.open && isTabHostView(activeView) && (
+                  <>
+                    <BrowserPreviewCard sessionId={currentSessionId} />
+                    <TerminalPreviewCard sessionId={currentSessionId} />
+                  </>
+                )}
               </FloatingPreviewDock>
             )}
 
