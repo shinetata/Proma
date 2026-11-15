@@ -1260,6 +1260,23 @@ export interface GlobalProfileSnapshot {
   migrationIssues: Array<{ path: string; message: string }>
 }
 
+/** 画像历史版本条目 */
+export interface GlobalProfileHistoryEntry {
+  revision: string
+  savedAt?: number
+  /** 写入该版本时的依据，缺失时界面显示字符数。 */
+  summary?: string
+  chars: number
+  /** 是否为当前生效版本 */
+  current: boolean
+}
+
+/** 画像历史版本正文 */
+export interface GlobalProfileHistoryVersion {
+  revision: string
+  content: string
+}
+
 /** 工作区记忆摘要 */
 export interface WorkspaceMemorySummary {
   /** 当前项目根的 AGENTS.md（项目地图） */
@@ -2032,6 +2049,12 @@ export const AGENT_IPC_CHANNELS = {
   WORKSPACE_MEMORY_FILE_CHANGED: 'agent:workspace-memory-file-changed',
   READ_GLOBAL_PROFILE: 'agent:read-global-profile',
   WRITE_GLOBAL_PROFILE: 'agent:write-global-profile',
+  /** 读取全局画像的历史版本列表 */
+  READ_GLOBAL_PROFILE_HISTORY: 'agent:read-global-profile-history',
+  /** 读取某个历史版本的正文 */
+  READ_GLOBAL_PROFILE_HISTORY_VERSION: 'agent:read-global-profile-history-version',
+  /** 把全局画像恢复到某个历史版本 */
+  RESTORE_GLOBAL_PROFILE_HISTORY: 'agent:restore-global-profile-history',
 
   // 流式事件（主进程 → 渲染进程推送）
   /** Agent 流式事件 */
