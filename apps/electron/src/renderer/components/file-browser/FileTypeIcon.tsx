@@ -1,11 +1,14 @@
 /**
- * FileTypeIcon — 根据文件名/文件夹名渲染对应的 VS Code 风格图标
+ * FileTypeIcon — 根据文件名/文件夹名渲染 material icon theme 图标
  *
- * 封装 @react-symbols/icons，统一尺寸和样式。
+ * 图标集与解析规则对齐商业版：public/material-icons 下的 SVG 资源 + assets/material-icon-theme.ts 映射表。
  */
 
 import * as React from 'react'
-import { FileIcon, FolderIcon } from '@react-symbols/icons/utils'
+import { useAtomValue } from 'jotai'
+import { resolvedThemeAtom } from '@/atoms/theme'
+import { materialIconTheme } from '@/assets/material-icon-theme'
+import { resolveMaterialIconName, resolveMaterialIconPath } from '@/lib/file-icon-theme'
 
 interface FileTypeIconProps {
   /** 文件名或文件夹名（如 "index.ts"、"node_modules"） */
@@ -23,20 +26,20 @@ interface FileTypeIconProps {
 export const FileTypeIcon = React.memo(function FileTypeIcon({
   name,
   isDirectory,
+  isOpen = false,
   size = 16,
   className,
 }: FileTypeIconProps): React.ReactElement {
-  if (isDirectory) {
-    return (
-      <span className={className} style={{ width: size, height: size, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-        <FolderIcon folderName={name} width={size} height={size} />
-      </span>
-    )
-  }
+  const scheme = useAtomValue(resolvedThemeAtom)
+  const iconName = resolveMaterialIconName(materialIconTheme, name, isDirectory, isOpen, scheme)
+  const iconPath = resolveMaterialIconPath(materialIconTheme, iconName)
 
   return (
-    <span className={className} style={{ width: size, height: size, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-      <FileIcon fileName={name} autoAssign width={size} height={size} />
+    <span
+      className={className}
+      style={{ width: size, height: size, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
+    >
+      <img src={`./${iconPath}`} width={size} height={size} alt="" aria-hidden="true" draggable={false} />
     </span>
   )
 })
