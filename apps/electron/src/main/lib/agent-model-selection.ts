@@ -1,18 +1,19 @@
-import { getChannelById } from './channel-manager'
-import type { ProviderType } from '@proma/shared'
+import { getChannelById, listChannels } from './channel-manager'
+import {
+  hasEnabledModel,
+  listEnabledAgentModelChannelsFrom,
+  resolveAgentModelTargetFrom,
+  summarizeEnabledModels,
+  type AgentModelTarget,
+  type AvailableAgentModelsForChannel,
+} from './agent-model-target'
 
-export interface AvailableAgentModel {
-  id: string
-  name: string
-  source?: 'manual' | 'fetched'
-}
-
-export interface AvailableAgentModelsForChannel {
-  channelId: string
-  channelName: string
-  provider: ProviderType
-  models: AvailableAgentModel[]
-}
+export type {
+  AgentModelTarget,
+  AgentModelTargetSource,
+  AvailableAgentModel,
+  AvailableAgentModelsForChannel,
+} from './agent-model-target'
 
 export function assertEnabledModelForChannel(input: {
   channelId?: string
@@ -34,8 +35,7 @@ export function assertEnabledModelForChannel(input: {
     throw new Error(`${input.purpose}引用的渠道不存在或未启用: ${input.channelId}`)
   }
 
-  const model = channel.models.find((item) => item.id === modelId && item.enabled)
-  if (!model) {
+  if (!hasEnabledModel(channel, modelId)) {
     throw new Error(`${input.purpose}模型不属于当前渠道或未启用: ${modelId}`)
   }
 
@@ -55,16 +55,21 @@ export function listEnabledAgentModelsForChannel(
     throw new Error(`${purpose}引用的渠道不存在或未启用: ${channelId}`)
   }
 
-  return {
-    channelId: channel.id,
-    channelName: channel.name,
-    provider: channel.provider,
-    models: channel.models
-      .filter((model) => model.enabled)
-      .map((model) => ({
-        id: model.id,
-        name: model.name,
-        source: model.source,
-      })),
-  }
+  return summarizeEnabledModels(channel)
+}
+
+/** 所有已启用渠道下的可用模型，供协作子会话跨渠道选择。 */
+export function listEnabledAgentModelChannels(purpose: string): AvailableAgentModelsForChannel[] {
+  return listEnabledAgentModelChannelsFrom(listChannels(), purpose)
+}
+
+/** 解析协作子会话目标渠道与模型，读取当前渠道配置。 */
+export function resolveAgentModelTarget(input: {
+  parentChannelId?: string
+  parentModelId?: string
+  channelId?: string
+  modelId?: string
+  purpose: string
+}): AgentModelTarget {
+  return resolveAgentModelTargetFrom({ ...input, channels: listChannels() })
 }

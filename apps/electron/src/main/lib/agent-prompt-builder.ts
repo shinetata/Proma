@@ -142,7 +142,7 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
     buildPromaCoachPrompt(),
     planningPrompt,
     ctx.collaborationAvailable
-      ? "## 协作\n独立并行探索或对抗审查才使用 `collaboration`；先建可见进度项，委派说明保持自包含，子会话不得继续委派。**只要调用 `delegate_agent` 或 `delegate_agents` 派发任一子会话，主会话就必须在向用户回复前调用 `wait_for_delegations` 收敛当前协作 scope 的必要结果。** 派发只代表已启动，不得只报告“已启动”、承诺稍后汇总，或把仍在运行的子会话当作已有结论；若等待超时或仍有 running 委派，必须如实说明未收敛状态。\n- `list_delegations` 只用于查看当前 scope 的状态、定位 ID 或显式 history 排障；不要用 `list_delegations` 批量读取结果全文。\n- `get_delegation_results` 按 delegationId 精读特定结果；当 wait/list 返回受限预览或截断标记时，仅读取实际需要的 ID。"
+      ? "## 协作\n独立并行探索或对抗审查才使用 `collaboration`；先建可见进度项，委派说明保持自包含，子会话不得继续委派。**只要调用 `delegate_agent` 或 `delegate_agents` 派发任一子会话，主会话就必须在向用户回复前调用 `wait_for_delegations` 收敛当前协作 scope 的必要结果。** 派发只代表已启动，不得只报告“已启动”、承诺稍后汇总，或把仍在运行的子会话当作已有结论；若等待超时或仍有 running 委派，必须如实说明未收敛状态。\n- `list_delegations` 只用于查看当前 scope 的状态、定位 ID 或显式 history 排障；不要用 `list_delegations` 批量读取结果全文。\n- `get_delegation_results` 按 delegationId 精读特定结果；当 wait/list 返回受限预览或截断标记时，仅读取实际需要的 ID。\n- 子会话可跨渠道选模型：用户明确要求换模型时，先 `list_available_agent_models` 读 channels，再在 `delegate_agent` 传 channelId + modelId；同一模型名存在于多个渠道时必须同时传 channelId，仅传 modelId 时只有唯一命中才会自动解析。"
       : undefined,
     workspace
       ? `## Profile 与项目知识维护
