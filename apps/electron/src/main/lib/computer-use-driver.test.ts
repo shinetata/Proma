@@ -131,6 +131,9 @@ const CLASSIFY_CASES: ReadonlyArray<readonly [string, ComputerUseDriverErrorCode
   ['px_frame_mismatch: 1200x800 != 960x640', 'capture_failed'],
   ['capture failed: empty bitmap', 'capture_failed'],
   ['screenshot unavailable', 'capture_failed'],
+  // 驱动原文：end_session 后同名 session 不可复用。要让 Agent 换 session，而不是排查连接。
+  ['session has ended; tool call \'get_window_state\' was rejected. Call start_session with session \'/tmp/x\' to start it again, or use a new session label.', 'session_ended'],
+  ['use a new session label', 'session_ended'],
   ['something unexpected happened', 'driver_error'],
   ['', 'driver_error'],
 ]
@@ -142,6 +145,13 @@ describe('classifyComputerUseDriverError', () => {
 
   test('Given 同时出现窗口失效与权限拒绝 When 分类 Then 优先判为目标窗口不可用', () => {
     expect(classifyComputerUseDriverError('window_id_not_found (Access denied)').code).toBe('window_unavailable')
+  })
+
+  test('Given 会话已结束同时夹带其它失败 When 分类 Then 优先选更具体的失败原因', () => {
+    // 驱动会把一次被拒绝的动作和会话已结束写在一起；
+    // 此时「窗口不存在」更有解释力，归为 session_ended 会掩盖真正的问题。
+    expect(classifyComputerUseDriverError('session has ended; window_id_not_found').code).toBe('window_unavailable')
+    expect(classifyComputerUseDriverError('session has ended; timed out').code).toBe('timeout')
   })
 
   test('Given 同时出现桌面不可用与超时 When 分类 Then 优先判为桌面不可用', () => {

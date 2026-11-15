@@ -443,9 +443,13 @@ export function buildComputerUsePreviewTool(
       const snapshot = await computerUsePreview.get(sessionId, true)
       const text = snapshot?.error
         ? `${snapshot.error} 可继续原有桌面操作链路，不要为预览重复安装。`
-        : snapshot
-          ? '已显示操作预览。Proma 会在此会话可见时刷新画面；预览不代替 Agent 的截图观察。'
-          : '预览已关闭。'
+        : !snapshot
+          ? '预览已关闭。'
+          // 主进程只能确认预览已登记，看不到渲染层是否真的画出画面。
+          // 因此不能说「已显示」——否则 Agent 会以为用户正在看而无谓等待。
+          : snapshot.transport === 'native-stream'
+            ? '已登记窗口预览，等待界面接入实时画面。预览不代替 Agent 的截图观察；未看到画面时继续原有操作链路。'
+            : '已登记窗口预览并取得一帧画面。预览不代替 Agent 的截图观察；未看到画面时继续原有操作链路。'
       return { content: [{ type: 'text', text }], details: {} }
     },
   }

@@ -33,6 +33,8 @@ export type ComputerUseDriverErrorCode =
   | 'timeout'
   | 'activation_blocked'
   | 'capture_failed'
+  /** 驱动会话已结束，同名 session 不能再复用；换新 session 标签即可。 */
+  | 'session_ended'
   | 'driver_error'
 
 /** 预览目标：单个窗口或整个桌面（主显示器）。 */

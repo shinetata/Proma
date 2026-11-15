@@ -84,6 +84,16 @@ const TIMEOUT_PATTERN = /timed?.?out|timeout/
 /** 截图链路失败：帧尺寸不匹配、截图能力不可用、截图为空。 */
 const CAPTURE_FAILED_PATTERN = /px_frame_mismatch|px_capture_unavailable|capture.failed|screenshot.*(?:fail|unavailable)/
 
+/**
+ * 驱动会话已结束。
+ *
+ * 驱动把同名 session 视为一次性标签，`end_session` 后不得复用。这既可能是本次
+ * 任务确实结束了会话，也可能是与其它调用方共用了一个标签。它不是连接故障，
+ * 换一个 session 标签就能继续；因此不能落到 `driver_error` 的「检查连接」文案上，
+ * 否则会引导 Agent 去做无效的连接排查。
+ */
+const SESSION_ENDED_PATTERN = /session has ended|start_session with session|use a new session label/
+
 /** 每种错误码对应的用户可见文案：说清发生了什么，以及下一步该做什么。 */
 const DRIVER_ERROR_MESSAGES: Record<ComputerUseDriverErrorCode, string> = {
   driver_not_found: '找不到 Cua Driver，请在 Computer Use 设置中确认已安装路径。',
@@ -93,6 +103,7 @@ const DRIVER_ERROR_MESSAGES: Record<ComputerUseDriverErrorCode, string> = {
   timeout: '获取窗口响应超时，请稍后重试。',
   activation_blocked: '系统未允许切换到目标窗口，请手动打开该 App 后再试。',
   capture_failed: '未能取得有效窗口画面，请恢复目标窗口后重试。',
+  session_ended: '当前 Cua 操作会话已结束，请换一个新的 session 重新开始（已结束的 session 名不能复用）。',
   driver_error: 'Cua Driver 调用失败，请检查当前连接或工具版本后重试。',
 }
 
@@ -182,6 +193,9 @@ export function classifyComputerUseDriverError(detail: string): ComputerUseDrive
   if (PERMISSION_DENIED_PATTERN.test(text)) return new ComputerUseDriverError('permission_denied')
   if (TIMEOUT_PATTERN.test(text)) return new ComputerUseDriverError('timeout')
   if (CAPTURE_FAILED_PATTERN.test(text)) return new ComputerUseDriverError('capture_failed')
+  // 会话已结束放在最后：它常与一次被拒绝的动作同时出现，
+  // 只有当没有任何更具体的失败原因时才归为「换个 session」。
+  if (SESSION_ENDED_PATTERN.test(text)) return new ComputerUseDriverError('session_ended')
   return new ComputerUseDriverError('driver_error')
 }
 
