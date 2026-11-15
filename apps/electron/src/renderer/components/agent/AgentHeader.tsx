@@ -10,6 +10,7 @@ import { compareAgentSessionsByActivityDesc } from '@proma/shared'
 import { Check, ChevronDown, PanelRight, Pencil, Split, X } from 'lucide-react'
 import { agentSessionsAtom, agentWorkspacesAtom, agentDiffUnseenChangesAtom, agentSideTemporaryAgentMapAtom, agentDiffPanelTabAtom, currentSessionSidePanelOpenAtom, getExplorationSidePanelTab } from '@/atoms/agent-atoms'
 import { tabsAtom, updateTabTitle } from '@/atoms/tab-atoms'
+import { compactWindowAtom } from '@/atoms/compact-window'
 import { replaceAgentSessionInFreshnessOrder } from '@/lib/agent-session-list'
 import { cn } from '@/lib/utils'
 import {
@@ -35,6 +36,8 @@ export function AgentHeader({ sessionId }: AgentHeaderProps): React.ReactElement
   const setSideTemporaryAgentMap = useSetAtom(agentSideTemporaryAgentMapAtom)
   const setSidePanelTabMap = useSetAtom(agentDiffPanelTabAtom)
   const [isRightPanelOpen, setRightPanelOpen] = useAtom(currentSessionSidePanelOpenAtom)
+  // 紧凑窗口（手机屏 / 窄窗口）下工作区入口在顶部标题栏，这里只留标题，并给触控留够高度。
+  const compactWindow = useAtomValue(compactWindowAtom)
   const [editing, setEditing] = React.useState(false)
   const [editTitle, setEditTitle] = React.useState('')
   const inputRef = React.useRef<HTMLInputElement>(null)
@@ -101,7 +104,7 @@ export function AgentHeader({ sessionId }: AgentHeaderProps): React.ReactElement
   }
 
   return (
-    <div className="relative z-[51] flex h-10 items-center gap-2 proma-chrome-surface px-5 sm:px-6">
+    <div className={cn('relative z-[51] flex items-center gap-2 proma-chrome-surface', compactWindow ? 'h-11 px-3' : 'h-10 px-5 sm:px-6')}>
       {/* 页面标题栏仍可拖动；系统控制按钮由窗口顶部的统一标题栏承载。 */}
       <div className="absolute inset-0 titlebar-drag-region pointer-events-none" />
       {editing ? (
@@ -186,7 +189,7 @@ export function AgentHeader({ sessionId }: AgentHeaderProps): React.ReactElement
           </DropdownMenuContent>
         </DropdownMenu>
       )}
-      {!isRightPanelOpen && (
+      {!isRightPanelOpen && !compactWindow && (
         <button
           type="button"
           onClick={() => setRightPanelOpen(true)}

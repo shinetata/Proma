@@ -10,10 +10,13 @@ import * as React from 'react'
 import { useAtom, useAtomValue, useSetAtom } from 'jotai'
 import { LeftSidebar } from './LeftSidebar'
 import { RightSidePanel } from './RightSidePanel'
+import { CompactDrawer } from './CompactDrawer'
+import { CompactTitlebar } from './CompactTitlebar'
 import { MainArea } from '@/components/tabs/MainArea'
 import { agentDiffPanelTabAtom, agentSessionComponentOpenMapAtom, agentSessionsAtom, agentSidePanelLayoutAtomFamily, agentSidePanelLayoutMapAtom, agentSidePanelSplitMapAtom, currentAgentSessionIdAtom, currentSessionSidePanelOpenAtom, isWorkspaceComponentTab, pruneAgentSidePanelLayouts, fileBrowserExpandedPathsAtom, fileBrowserScrollTopMapAtom, pruneFileBrowserStateMap } from '@/atoms/agent-atoms'
 import { leftSidebarWidthAtom } from '@/atoms/sidebar-atoms'
 import { sidebarCollapsedAtom } from '@/atoms/tab-atoms'
+import { compactNavigationOpenAtom, compactWindowAtom, viewportWidthWriterAtom } from '@/atoms/compact-window'
 import { clampRightPanelWidth, getRightPanelMaxWidth } from './right-panel-layout'
 import { automationFormAtom } from '@/atoms/automation-atoms'
 import { activeViewAtom, isSidebarPanelView, isUtilityRailOnlyView } from '@/atoms/active-view'
@@ -95,6 +98,7 @@ export function AppShell(): React.ReactElement {
   const setAgentSessionComponentOpenMap = useSetAtom(agentSessionComponentOpenMapAtom)
   const activeRightPanelSplit = useAtomValue(agentSidePanelSplitMapAtom).get(currentSessionId ?? '') ?? null
   const isPanelOpen = useAtomValue(currentSessionSidePanelOpenAtom)
+  const setPanelOpen = useSetAtom(currentSessionSidePanelOpenAtom)
   const automationForm = useAtomValue(automationFormAtom)
   const settingsOpen = useAtomValue(settingsOpenAtom)
   const setSettingsOpen = useSetAtom(settingsOpenAtom)
@@ -139,6 +143,13 @@ export function AppShell(): React.ReactElement {
   }, [activeView, productivityTools.calendarEnabled, productivityTools.obsidianEnabled, productivityTools.todosEnabled, setActiveView, setAgentDiffPanelTabs, setAgentSessionComponentOpenMap])
   // 商业版 _ln：只有 conversations / favorites / automations / vault 带右侧工作区；定时任务表单打开时隐藏。
   const showRightPanel = !!currentSessionId && !(automationForm.open && activeView === 'automations') && isSidebarPanelView(activeView)
+  // 窄于 768 时主界面切单列 + 抽屉（手机屏、窄拖拽）。宽窗口下这两个状态不参与布局。
+  const compactWindow = useAtomValue(compactWindowAtom)
+  const commitViewportWidth = useSetAtom(viewportWidthWriterAtom)
+  const [compactNavigationOpen, setCompactNavigationOpen] = useAtom(compactNavigationOpenAtom)
+  // 紧凑窗口下右栏不能与主区并排（540 点宽摆不下），改成互相独占：
+  // 工作区打开时主区让出整屏，标题栏换成「返回对话」。
+  const compactWorkspaceMode = compactWindow && showRightPanel && isPanelOpen
   // Todo / 日程 / 记忆 / Skills / Obsidian 等整页视图左侧只保留 60px rail（商业版 PZt）。
   const utilityRailOnly = isUtilityRailOnlyView(activeView)
   const isWindows = React.useMemo(() => detectIsWindows(), [])
@@ -282,10 +293,16 @@ export function AppShell(): React.ReactElement {
   }, [activeRightPanelSplit, currentSessionId, isExpandedRightWorkspace, rightPanelLayout.hasOpenedWideWorkspace, setRightPanelLayout])
 
   React.useEffect(() => {
-    const updateViewportWidth = () => setViewportWidth(window.innerWidth)
+    const updateViewportWidth = () => {
+      const width = window.innerWidth
+      setViewportWidth(width)
+      // 跨越紧凑阈值时顺带收起抽屉，否则从宽窗拖进手机屏会留下悬空浮层。
+      commitViewportWidth(width)
+    }
+    updateViewportWidth()
     window.addEventListener('resize', updateViewportWidth)
     return () => window.removeEventListener('resize', updateViewportWidth)
-  }, [])
+  }, [commitViewportWidth])
 
   React.useEffect(() => {
     if (currentSessionId && clampedRightPanelWidth !== rightPanelLayout.width) {
@@ -376,23 +393,51 @@ export function AppShell(): React.ReactElement {
     document.addEventListener('mouseup', onMouseUp)
   }, [activeRightPanelSplit, canAutoCollapseSidebarForRightPanel, effectiveLeftSidebarWidth, utilityRailOnly, currentSessionId, displayedRightPanelWidth, isExpandedRightWorkspace, leftSidebarOccupiedWidth, rightPanelLayout.hasOpenedWideWorkspace, rightPanelMinimumWidth, setRightPanelLayout, setSidebarCollapsed, sidebarCollapsed, usesWidePanelLayout, viewportWidth])
 
+  const mainContentRef = React.useRef<HTMLDivElement>(null)
+  const rightPanelRef = React.useRef<HTMLDivElement>(null)
+  // 紧凑窗口下主区与右栏不能同时可交互：抽屉/工作区展开时把另一侧从焦点顺序里拿掉。
+  React.useLayoutEffect(() => {
+    mainContentRef.current?.toggleAttribute('inert', Boolean(compactWindow && (compactWorkspaceMode || compactNavigationOpen)))
+    rightPanelRef.current?.toggleAttribute('inert', Boolean(compactWindow && (!compactWorkspaceMode || compactNavigationOpen)))
+  }, [compactWindow, compactWorkspaceMode, compactNavigationOpen])
+
   return (
     <>
       <WindowControls />
 
-      <div className={cn('shell-bg relative h-screen w-screen overflow-hidden bg-[hsl(var(--sidebar-surface))]', isDesktopAppShell && 'proma-desktop-app-shell')}>
+      <div className={cn('shell-bg relative h-screen w-screen overflow-hidden bg-[hsl(var(--sidebar-surface))]', isDesktopAppShell && 'proma-desktop-app-shell', compactWindow && 'compact-window')}>
         <div
           ref={appContentRef}
-          className={cn('flex h-full w-full', getWindowTitlebarContentInsetClass(isWindows), settingsOpen && 'hidden')}
+          className={cn('flex h-full w-full', compactWindow && 'flex-col', getWindowTitlebarContentInsetClass(isWindows), settingsOpen && 'hidden')}
         >
-            {/* 左侧：rail 常驻，侧栏面板可折叠；宽屏才允许拖拽调整宽度 */}
-            <div className="relative z-[70] crt-sidebar">
-              <LeftSidebar
-                width={utilityRailOnly ? SIDEBAR_RAIL_WIDTH : effectiveLeftSidebarWidth}
-                noTransition={isDraggingLeftSidebar}
-                utilityRailOnly={utilityRailOnly}
+            {compactWindow && (
+              <CompactTitlebar
+                workspaceMode={compactWorkspaceMode}
+                showWorkspaceButton={showRightPanel}
+                desktopShell={isDesktopAppShell}
+                inert={settingsOpen}
+                onOpenNavigation={() => setCompactNavigationOpen(true)}
+                onToggleWorkspace={() => setPanelOpen(!isPanelOpen)}
               />
-              {!sidebarCollapsed && !utilityRailOnly && viewportWidth > LEFT_SIDEBAR_RESIZE_MIN_VIEWPORT && (
+            )}
+            <div className={cn('flex min-h-0 w-full flex-1', compactWindow && 'relative')}>
+            {/* 左侧：rail 常驻，侧栏面板可折叠；宽屏才允许拖拽调整宽度；紧凑窗口改成抽屉 */}
+            <CompactDrawer
+              compact={compactWindow}
+              open={compactNavigationOpen}
+              onOpenChange={setCompactNavigationOpen}
+              label="会话与工具导航"
+              closeLabel="关闭会话导航"
+            >
+              <LeftSidebar
+                width={compactWindow
+                  ? Math.min(340, viewportWidth - 44)
+                  : utilityRailOnly ? SIDEBAR_RAIL_WIDTH : effectiveLeftSidebarWidth}
+                noTransition={compactWindow || isDraggingLeftSidebar}
+                utilityRailOnly={!compactWindow && utilityRailOnly}
+                compactNavigation={compactWindow}
+              />
+              {!compactWindow && !sidebarCollapsed && !utilityRailOnly && viewportWidth > LEFT_SIDEBAR_RESIZE_MIN_VIEWPORT && (
                 <div
                   className="group/resize titlebar-no-drag absolute right-0 top-0 bottom-0 z-20 w-4 translate-x-1/2 cursor-col-resize transition-[background-color] hover:bg-primary/[0.04] active:bg-primary/[0.08]"
                   onMouseDown={handleLeftSidebarMouseDown}
@@ -400,10 +445,10 @@ export function AppShell(): React.ReactElement {
                   <span aria-hidden="true" className="pointer-events-none absolute left-1/2 top-1/2 h-10 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground/0 transition-[background-color] group-hover/resize:bg-foreground/15 group-active/resize:bg-primary/50" />
                 </div>
               )}
-            </div>
+            </CompactDrawer>
 
             {/* 中间容器：relative z-[60] 使其在 z-50 拖动区域之上 */}
-            <div className="flex-1 min-w-0 relative z-[60]">
+            <div ref={mainContentRef} className={cn('flex-1 min-w-0 relative z-[60]', compactWorkspaceMode && 'hidden')}>
               {/* 主内容区域（TabBar + TabContent） */}
               <MainArea />
               {/* 全局 Toast 固定在 Agent 历史主区右上角，不进入右侧原生浏览器面板。 */}
@@ -413,11 +458,16 @@ export function AppShell(): React.ReactElement {
             {/* 右侧边栏：Agent 文件面板 */}
             {showRightPanel && (
               <div
-                className="relative z-[60] flex flex-shrink-0 items-stretch crt-sidebar"
+                ref={rightPanelRef}
+                className={cn(
+                  'relative z-[60] flex flex-shrink-0 items-stretch crt-sidebar',
+                  compactWindow && 'min-w-0 flex-1',
+                  compactWindow && !compactWorkspaceMode && 'hidden',
+                )}
               >
                 <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 z-10 w-px bg-border/80 dark:bg-border/70" />
                 {/* 拖拽手柄 */}
-                {isPanelOpen && (
+                {isPanelOpen && !compactWindow && (
                   <div
                     className="group/resize absolute left-0 top-0 bottom-0 z-20 w-4 -translate-x-1/2 cursor-col-resize transition-[background-color] hover:bg-primary/[0.04] active:bg-primary/[0.08]"
                     onMouseDown={handleMouseDown}
@@ -425,9 +475,10 @@ export function AppShell(): React.ReactElement {
                     <span aria-hidden="true" className="pointer-events-none absolute left-1/2 top-1/2 h-10 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground/0 transition-[background-color] group-hover/resize:bg-foreground/15 group-active/resize:bg-primary/50" />
                   </div>
                 )}
-                <RightSidePanel width={displayedRightPanelWidth} />
+                <RightSidePanel width={compactWindow ? viewportWidth : displayedRightPanelWidth} />
               </div>
             )}
+            </div>
         </div>
         {currentWorkspace && <WorkspaceMemoryChangeObserver workspaceSlug={currentWorkspace.slug} />}
         {settingsOpen && (

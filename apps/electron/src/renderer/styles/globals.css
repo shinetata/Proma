@@ -3006,6 +3006,31 @@ body {
 .skills-embedded-container {
   container-type: inline-size;
 }
+
+/* 紧凑窗口（手机屏 / 窄窗口）：尺寸按触控定，手指按不到 44px 以下的方块。
+   输入框工具栏的按钮默认 h-8 w-8，在触屏上太密，这里整体拔高一档。 */
+.compact-window .agent-view {
+  min-width: 0;
+}
+.compact-window .agent-input-toolbar {
+  height: 56px;
+  gap: 8px;
+}
+.compact-window .agent-input-toolbar button {
+  min-width: 44px;
+  min-height: 44px;
+}
+.compact-window .agent-input-toolbar > div {
+  gap: 4px;
+}
+.compact-window .ask-user-banner button {
+  min-width: 44px;
+  min-height: 44px;
+}
+/* 窄窗口不再发生宽度变化，右栏的过渡动画只会让切换看起来卡一下。 */
+.compact-window .right-workspace {
+  transition: none;
+}
 .live-markdown-editor .live-markdown-web-link,
 .live-markdown-editor .live-markdown-autolink {
   cursor: pointer;

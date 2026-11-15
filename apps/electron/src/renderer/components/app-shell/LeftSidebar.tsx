@@ -185,6 +185,12 @@ export interface LeftSidebarProps {
   noTransition?: boolean
   /** Todo / 日程 / 记忆 / Skills 等整页视图只保留 60px rail（商业版 utilityRailOnly） */
   utilityRailOnly?: boolean
+  /**
+   * 紧凑窗口（手机屏 / 窄窗口）：侧栏整体作为抽屉内容，不再分 rail + 面板两段。
+   * 只需 60px rail 的时候本来就是“收起”状态，但抽屉里没有展开按钮可点，
+   * 所以这里直接按展开面板渲染，收起态由顶部标题栏的抽屉开关负责。
+   */
+  compactNavigation?: boolean
 }
 
 /** 日期分组标签 */
@@ -462,7 +468,7 @@ function deleteSetEntry<T>(prev: Set<T>, value: T): Set<T> {
   return next
 }
 
-export function LeftSidebar({ width, noTransition, utilityRailOnly = false }: LeftSidebarProps): React.ReactElement {
+export function LeftSidebar({ width, noTransition, utilityRailOnly = false, compactNavigation = false }: LeftSidebarProps): React.ReactElement {
   const [activeView, setActiveView] = useAtom(activeViewAtom)
   const setAutomationForm = useSetAtom(automationFormAtom)
   const [planningTab, setPlanningTab] = useAtom(planningTabAtom)
@@ -2747,8 +2753,8 @@ export function LeftSidebar({ width, noTransition, utilityRailOnly = false }: Le
     />
   )
 
-  // ===== 折叠状态：只保留 rail（商业版 wMt：fr && !n7） =====
-  if (sidebarCollapsed && !utilityRailOnly) {
+  // ===== 折叠状态：只保留 rail（商业版 wMt：fr && !n7）；紧凑窗口始终给完整面板 =====
+  if (sidebarCollapsed && !utilityRailOnly && !compactNavigation) {
     const anyToolActive = vaultActive
       || (activeView === 'planning' && (
         (productivityTools.todosEnabled && planningTab === 'todos')
@@ -2892,8 +2898,10 @@ export function LeftSidebar({ width, noTransition, utilityRailOnly = false }: Le
   }
 
   // ===== 展开态 rail（商业版 $m）：收藏 / 定时任务 / 整页视图时顶部按钮变为「返回首页」 =====
+  // 紧凑窗口里没有常驻 rail：抽屉宽度只有 340，再搭一列 60px 图标会把列表挤没，
+  // 各入口改由抽屉内的列表与顶部标题栏承载。
   const showReturnHome = utilityRailOnly || activeView === 'favorites' || activeView === 'automations'
-  const expandedRail = (
+  const expandedRail = compactNavigation ? null : (
     <div className="sidebar-rail proma-chrome-surface" style={{ width: SIDEBAR_RAIL_WIDTH }}>
       <SidebarWindowDragStrip height={SIDEBAR_RAIL_DRAG_STRIP_HEIGHT} />
       <div className="sidebar-rail-top-inset w-full titlebar-drag-region" />

@@ -290,7 +290,10 @@ let startupSplashWindow: BrowserWindow | null = null
 
 const DEFAULT_MAIN_WINDOW_WIDTH = 1400
 const DEFAULT_MAIN_WINDOW_HEIGHT = 900
-const MIN_MAIN_WINDOW_WIDTH = 800
+// 最小宽度按手机屏（虚拟竖屏，短边 540 点）留余量：窄于 768 时界面切换成紧凑布局，
+// 480 是紧凑布局仍可读的下限。改这条会让远程/虚拟屏方案能把窗口真正收窄，
+// 否则窗口服务器按 minWidth 夹紧，窗口会横向溢出到屏外。
+const MIN_MAIN_WINDOW_WIDTH = 480
 const MIN_MAIN_WINDOW_HEIGHT = 600
 
 function getVisibleMainWindowBounds(bounds: WindowBounds): WindowBounds {
