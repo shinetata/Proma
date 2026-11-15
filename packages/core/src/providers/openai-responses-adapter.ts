@@ -18,6 +18,7 @@ import type {
   ToolDefinition,
 } from './types.ts'
 import { resolveOpenAIResponsesUrl } from './url-utils.ts'
+import { resolveTitleReasoningEffort } from './title-thinking.ts'
 
 // ===== Responses API 类型（只声明 Proma 需要的字段） =====
 
@@ -378,6 +379,8 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
 
   buildTitleRequest(input: TitleRequestInput): ProviderRequest {
     const url = resolveOpenAIResponsesUrl(input.baseUrl, this.providerType)
+    // 标题固定走轻量模型时按模型能力携带低级 reasoning effort，避免默认高档思考拖慢标题。
+    const reasoningEffort = resolveTitleReasoningEffort(input, 'openai-responses')
 
     return {
       url,
@@ -389,6 +392,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
         model: input.modelId,
         input: [{ role: 'user', content: input.prompt }],
         max_output_tokens: 50,
+        ...(reasoningEffort ? { reasoning: { effort: reasoningEffort } } : {}),
       }),
     }
   }

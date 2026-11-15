@@ -22,6 +22,7 @@ import type {
   ContinuationMessage,
 } from './types.ts'
 import { resolveOpenAIChatCompletionsUrl } from './url-utils.ts'
+import { resolveTitleReasoningEffort } from './title-thinking.ts'
 
 // ===== OpenAI 特有类型 =====
 
@@ -276,6 +277,10 @@ export class OpenAIAdapter implements ProviderAdapter {
     // 统一设置 512 tokens 解决兼容open ai 供应商 自动重命名收到空标题问题。
     const maxTokens = 512
 
+    // 标题固定走轻量模型时按模型能力携带低级 reasoning effort（如 DeepSeek v4.1 flash 的 low），
+    // 避免网关默认开高档思考拖慢标题。
+    const reasoningEffort = resolveTitleReasoningEffort(input)
+
     return {
       url,
       headers: {
@@ -286,6 +291,7 @@ export class OpenAIAdapter implements ProviderAdapter {
         model: input.modelId,
         messages: [{ role: 'user', content: input.prompt }],
         max_tokens: maxTokens,
+        ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
       }),
     }
   }

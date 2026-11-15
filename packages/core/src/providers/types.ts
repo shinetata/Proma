@@ -238,6 +238,14 @@ export interface TitleRequestInput {
   modelId: string
   /** 标题生成 prompt（已包含用户消息） */
   prompt: string
+  /**
+   * 该请求使用的思考档位（可选）。
+   *
+   * 标题生成通常固定用轻量档位：DeepSeek v4 这类「默认开思考、强度靠
+   * output_config.effort / reasoning_effort 控制」的模型会据此发送低思考参数；
+   * 不传时保持原有行为（能禁用就禁用思考）。
+   */
+  thinkingLevel?: AgentThinkingLevel
 }
 
 // ===== 适配器接口 =====

@@ -362,6 +362,9 @@ async function runStreamAttempt(options: StreamSSEOptions): Promise<StreamSSERes
 
 // ===== 非流式标题请求 =====
 
+/** 标题请求默认超时：推理模型响应可能较慢，但不能无限等待。 */
+export const TITLE_REQUEST_TIMEOUT_MS = 30_000
+
 /**
  * 执行非流式标题生成请求
  *
@@ -373,10 +376,10 @@ export async function fetchTitle(
   request: ProviderRequest,
   adapter: ProviderAdapter,
   fetchFn: typeof globalThis.fetch = fetch,
+  timeoutMs: number = TITLE_REQUEST_TIMEOUT_MS,
 ): Promise<string | null> {
   // 标题请求必须有时限：推理模型响应可能较慢，若无限挂起，
   // 会话会一直停在默认标题（fallback 也不会执行）。
-  const TITLE_REQUEST_TIMEOUT_MS = 30_000
   try {
     console.log('[fetchTitle] 发送请求:', {
       url: request.url,
@@ -388,7 +391,7 @@ export async function fetchTitle(
       method: 'POST',
       headers: request.headers,
       body: request.body,
-      signal: AbortSignal.timeout(TITLE_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     })
 
     console.log('[fetchTitle] 收到响应:', {

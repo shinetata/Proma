@@ -6,7 +6,7 @@
  */
 
 import * as React from 'react'
-import { useAtom } from 'jotai'
+import { useAtom, useAtomValue } from 'jotai'
 import { Camera, Check, ExternalLink, ImagePlus, Play, Volume2 } from 'lucide-react'
 import Picker from '@emoji-mart/react'
 import data from '@emoji-mart/data'
@@ -48,9 +48,10 @@ import {
   updateSessionHoverPreviewEnabled,
 } from '@/atoms/ui-preferences'
 import { cn } from '@/lib/utils'
+import { channelsAtom } from '@/atoms/channel-atoms'
 import { detectIsMac, detectIsWindows } from '@/lib/platform'
 import { getEffectiveSoundPackId } from '@/lib/notification-sound-selection'
-import type { NotificationSoundId, NotificationSoundType, NotificationSoundSettings, ProductivityToolsSettings } from '@/types/settings'
+import type { NotificationSoundId, NotificationSoundType, NotificationSoundSettings, ProductivityToolsSettings, AgentTitleGenerationSettings } from '@/types/settings'
 
 /** emoji-mart 选择回调的 emoji 对象类型 */
 interface EmojiMartEmoji {
@@ -77,6 +78,9 @@ export function GeneralSettings(): React.ReactElement {
   const [archiveAfterDays, setArchiveAfterDays] = React.useState<number>(7)
   /** Git/PR 推广标识：默认开启 */
   const [gitAttributionEnabled, setGitAttributionEnabled] = React.useState(true)
+  /** 标题生成模型；undefined = 自动挑选 DeepSeek 轻量模型 */
+  const [titleGeneration, setTitleGeneration] = React.useState<AgentTitleGenerationSettings>({ mode: 'auto' })
+  const channels = useAtomValue(channelsAtom)
   const [agentIslandEnabled, setAgentIslandEnabled] = React.useState(true)
   const isMac = React.useMemo(() => detectIsMac(), [])
   const isWindows = React.useMemo(() => detectIsWindows(), [])
@@ -87,6 +91,7 @@ export function GeneralSettings(): React.ReactElement {
     window.electronAPI.getSettings().then((settings) => {
       setArchiveAfterDays(settings.archiveAfterDays ?? 7)
       setGitAttributionEnabled(settings.gitAttributionEnabled ?? true)
+      setTitleGeneration(settings.agentTitleGeneration ?? { mode: 'auto' })
       setAgentIslandEnabled(settings.agentIsland?.enabled ?? true)
     }).catch(console.error)
   }, [])
@@ -122,6 +127,50 @@ export function GeneralSettings(): React.ReactElement {
     } catch (error) {
       console.error('[通用设置] 更新 Agent 灵动岛失败:', error)
       setAgentIslandEnabled(!checked)
+    }
+  }
+
+  /** 当前标题模型下拉值：session / fixed:<channelId>::<modelId> / auto */
+  const titleModelSelectValue = titleGeneration.mode === 'session'
+    ? 'session'
+    : titleGeneration.mode === 'fixed' && titleGeneration.channelId && titleGeneration.modelId
+      ? `fixed:${titleGeneration.channelId}::${titleGeneration.modelId}`
+      : 'auto'
+
+  /** 可选标题模型：已启用渠道里已启用的模型 */
+  const titleModelOptions = React.useMemo(() => {
+    const options = channels
+      .filter((channel) => channel.enabled)
+      .flatMap((channel) => channel.models
+        .filter((model) => model.enabled !== false)
+        .map((model) => ({
+          value: `fixed:${channel.id}::${model.id}`,
+          label: `${channel.name} · ${model.name}`,
+        })))
+    // 已配置的模型后来被停用/删除时仍要显示原选择，避免下拉框变空。
+    if (titleModelSelectValue.startsWith('fixed:') && !options.some((option) => option.value === titleModelSelectValue)) {
+      options.push({ value: titleModelSelectValue, label: '已配置的模型（当前不可用）' })
+    }
+    return options
+  }, [channels, titleModelSelectValue])
+
+  /** 更新会话标题模型：auto / session / 指定渠道模型 */
+  const handleTitleModelChange = async (value: string): Promise<void> => {
+    const previous = titleGeneration
+    const next: AgentTitleGenerationSettings = value === 'session'
+      ? { mode: 'session' }
+      : value.startsWith('fixed:')
+        ? (() => {
+            const [channelId, modelId] = value.slice('fixed:'.length).split('::')
+            return { mode: 'fixed', channelId, modelId }
+          })()
+        : { mode: 'auto' }
+    setTitleGeneration(next)
+    try {
+      await window.electronAPI.updateSettings({ agentTitleGeneration: next })
+    } catch (error) {
+      console.error('[通用设置] 更新会话标题模型失败:', error)
+      setTitleGeneration(previous)
     }
   }
 
@@ -383,6 +432,25 @@ export function GeneralSettings(): React.ReactElement {
                 <SelectItem value="14">14 天</SelectItem>
                 <SelectItem value="30">30 天</SelectItem>
                 <SelectItem value="60">60 天</SelectItem>
+              </SelectContent>
+            </Select>
+          </SettingsRow>
+          <SettingsRow
+            label="会话标题模型"
+            description="新会话自动命名使用的模型；默认固定走已配置的 DeepSeek 轻量模型，避免跟主模型一起变慢导致标题生成失败"
+          >
+            <Select value={titleModelSelectValue} onValueChange={(value) => { void handleTitleModelChange(value) }}>
+              <SelectTrigger className="w-[220px] h-8 text-[13px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto">自动（优先 DeepSeek Flash）</SelectItem>
+                <SelectItem value="session">跟随会话模型</SelectItem>
+                {titleModelOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </SettingsRow>

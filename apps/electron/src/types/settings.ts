@@ -328,6 +328,12 @@ export interface AppSettings {
   agentMaxBudgetUsd?: number
   /** Agent 最大轮次（0 或 undefined = SDK 默认） */
   agentMaxTurns?: number
+  /**
+   * 会话标题生成使用的模型。
+   * 未配置时按 auto 处理：自动挑选已启用渠道里的 DeepSeek 轻量模型；
+   * fixed 使用指定的 channelId + modelId；session 表示跟随会话自身的渠道与模型（旧行为）。
+   */
+  agentTitleGeneration?: AgentTitleGenerationSettings
   /** 自动归档天数（0 = 禁用，默认 7） */
   archiveAfterDays?: number
   /** 发送消息快捷键模式：true = Cmd/Ctrl+Enter 发送，false(默认) = Enter 发送 */
@@ -366,6 +372,21 @@ export interface AppSettings {
   agentIsland?: AgentIslandSettings
   /** 主窗口状态（大小、位置、是否最大化） */
   mainWindowState?: MainWindowState
+}
+
+/**
+ * 会话标题生成的模型配置
+ *
+ * 标题是每个新会话都要发的一次极小请求，固定用轻量模型可以避免跟着会话主力模型
+ * 一起变慢、撞上标题请求超时，导致会话一直停在默认标题。
+ */
+export interface AgentTitleGenerationSettings {
+  /** auto = 自动挑选 DeepSeek 轻量模型；fixed = 使用下方渠道与模型；session = 跟随会话模型 */
+  mode: 'auto' | 'fixed' | 'session'
+  /** fixed 模式下使用的渠道 ID */
+  channelId?: string
+  /** fixed 模式下使用的模型 ID */
+  modelId?: string
 }
 
 /** 当前发布的 Onboarding 内容版本。提升该值可让所有用户重新完成新版引导。 */

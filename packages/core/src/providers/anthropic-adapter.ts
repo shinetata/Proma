@@ -24,7 +24,12 @@
  * - UA 格式：`Proma/<version> (+https://github.com/ErlichLiu/Proma)`
  */
 
-import { extractZhipuCodingTeamApiToken, type ProviderType } from '@proma/shared'
+import {
+  extractZhipuCodingTeamApiToken,
+  normalizeReasoningLevel,
+  resolveReasoningProfile,
+  type ProviderType,
+} from '@proma/shared'
 import type {
   ProviderAdapter,
   ProviderRequest,
@@ -458,11 +463,40 @@ export class AnthropicAdapter implements ProviderAdapter {
       messages: [{ role: 'user', content: input.prompt }],
     }
 
-    // 标题生成不需要思考：按模型能力选择禁用方式
+    // 标题生成不需要深度思考：按模型能力选择禁用方式
     // - Mythos Preview 不接受 disabled，省略字段即可
     // - 其它 Claude 显式 disabled（对 manual / adaptive 模型都有效）
     if (capability.disableStrategy === 'explicit-disabled') {
       body.thinking = { type: 'disabled' }
+    }
+
+    // 调用方指定了思考档位（标题固定走低思考的轻量模型）时，按模型自己的
+    // effort 协议改写：DeepSeek v4 系列只认 `output_config.effort`，且默认开思考，
+    // 因此关闭要发 disabled、浅思考要发 enabled + effort。
+    if (input.thinkingLevel) {
+      const profile = resolveReasoningProfile({
+        modelId: input.modelId,
+        transport: 'anthropic-messages',
+      })
+      const encoding = profile?.encodings['anthropic-messages']
+      const level = normalizeReasoningLevel(profile, input.thinkingLevel)
+      if (encoding?.kind === 'deepseek-output-effort' && level) {
+        if (level === 'off') {
+          body.thinking = { type: 'disabled' }
+        } else {
+          const effort = encoding.effortMap[level]
+          if (typeof effort === 'string') {
+            body.thinking = { type: 'enabled' }
+            body.output_config = { effort }
+          }
+        }
+      }
+    }
+
+    // 开思考后 50 tokens 的预算会被思考内容吃掉，正文还没开始就停止（实测 DeepSeek
+    // 浅思考标题约 140 output tokens），因此按是否开思考给足预算。
+    if (body.thinking && (body.thinking as { type?: string }).type === 'enabled') {
+      body.max_tokens = 2048
     }
 
     return {

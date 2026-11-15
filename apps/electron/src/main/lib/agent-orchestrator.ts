@@ -46,6 +46,7 @@ import { AgentEventBus } from './agent-event-bus'
 import { isStaleActiveQueueError } from './agent-queue-routing'
 import { decryptApiKey, getChannelById, listChannels, persistCodexOAuthCredentials, persistGithubCopilotOAuthCredentials, persistXaiOAuthCredentials, resolveChannelRuntimeApiKey, resolveCodexOAuthCredentials, resolveGithubCopilotOAuthCredentials, resolveXaiOAuthCredentials } from './channel-manager'
 import { getAdapter, fetchTitle } from '@proma/core'
+import { resolveTitleModelTarget, TITLE_FIXED_MODEL_TIMEOUT_MS, TITLE_THINKING_LEVEL } from './title-model'
 import pkg from '../../../package.json' with { type: 'json' }
 import { getFetchFn } from './proxy-fetch'
 import { getEffectiveProxyUrl } from './proxy-settings-service'
@@ -320,8 +321,32 @@ export class AgentOrchestrator {
     if (signal?.aborted) return null
     console.log('[Agent 标题生成] 开始生成标题:', { channelId, modelId, userMessage: userMessage.slice(0, 50) })
 
-    // 渠道信息在异常路径也要用于判断是否应用自定义渠道本地兜底，因此提前解析；
-    // 同时保留 listChannels 自身的错误边界：解析失败时按“无渠道”处理并返回 null。
+    // 1. 优先用固定的轻量标题模型：标题请求与用户选的主模型无关，
+    //    走 DeepSeek Flash 这类快模型才不会撞上标题超时、把会话卡在默认标题。
+    const titleTarget = resolveTitleModelTarget()
+    const targetIsSessionModel = titleTarget?.channelId === channelId && titleTarget?.modelId === modelId
+    if (titleTarget && !targetIsSessionModel) {
+      console.log('[Agent 标题生成] 使用固定标题模型:', {
+        channelId: titleTarget.channelId,
+        modelId: titleTarget.modelId,
+        source: titleTarget.source,
+      })
+      const fixedTitle = await this.requestTitleWithModel(
+        titleTarget.channelId,
+        titleTarget.modelId,
+        userMessage,
+        { thinkingLevel: TITLE_THINKING_LEVEL, timeoutMs: TITLE_FIXED_MODEL_TIMEOUT_MS },
+      )
+      if (signal?.aborted) return null
+      const fixedResult = fixedTitle ? sanitizeGeneratedTitle(fixedTitle) : null
+      if (fixedResult) {
+        console.log(`[Agent 标题生成] 固定标题模型生成成功: "${fixedResult}"`)
+        return fixedResult
+      }
+      console.warn('[Agent 标题生成] 固定标题模型未返回可用标题，回退会话模型')
+    }
+
+    // 2. 回退原链路：用会话自身的渠道与模型
     let channel: import('@proma/shared').Channel | undefined
     try {
       channel = listChannels().find((c) => c.id === channelId)
@@ -371,18 +396,7 @@ export class AgentOrchestrator {
     }
 
     try {
-      const apiKey = await resolveChannelRuntimeApiKey(channelId)
-      const providerAdapter = getAdapter(channel.provider)
-      const request = providerAdapter.buildTitleRequest({
-        baseUrl: channel.baseUrl,
-        apiKey,
-        modelId,
-        prompt: TITLE_PROMPT + userMessage,
-      })
-
-      const proxyUrl = await getEffectiveProxyUrl()
-      const fetchFn = getFetchFn(proxyUrl)
-      const title = await fetchTitle(request, providerAdapter, fetchFn)
+      const title = await this.requestTitleWithModel(channelId, modelId, userMessage)
       const result = title ? sanitizeGeneratedTitle(title) : null
       if (!result) {
         console.warn('[Agent 标题生成] API 未返回可用标题')
@@ -397,6 +411,43 @@ export class AgentOrchestrator {
       console.warn('[Agent 标题生成] 生成失败:', error)
       // 自定义渠道的服务端偶发返回空标题/异常响应/超时，异常路径同样要完成重命名。
       return (channel.provider === 'custom') ? createFallbackTitle(userMessage) : null
+    }
+  }
+
+  /**
+   * 用指定渠道与模型发一次标题请求。
+   *
+   * 任何失败（渠道缺失、密钥解析失败、适配器异常）都返回 null，由调用方决定回退，
+   * 避免标题链路上的异常中断会话运行。
+   */
+  private async requestTitleWithModel(
+    channelId: string,
+    modelId: string,
+    userMessage: string,
+    options: { thinkingLevel?: import('@proma/shared').AgentThinkingLevel; timeoutMs?: number } = {},
+  ): Promise<string | null> {
+    try {
+      const channel = getChannelById(channelId)
+      if (!channel) {
+        console.warn('[Agent 标题生成] 标题渠道不存在:', channelId)
+        return null
+      }
+      const apiKey = await resolveChannelRuntimeApiKey(channelId)
+      const providerAdapter = getAdapter(channel.provider)
+      const request = providerAdapter.buildTitleRequest({
+        baseUrl: channel.baseUrl,
+        apiKey,
+        modelId,
+        prompt: TITLE_PROMPT + userMessage,
+        ...(options.thinkingLevel ? { thinkingLevel: options.thinkingLevel } : {}),
+      })
+
+      const proxyUrl = await getEffectiveProxyUrl()
+      const fetchFn = getFetchFn(proxyUrl)
+      return await fetchTitle(request, providerAdapter, fetchFn, options.timeoutMs)
+    } catch (error) {
+      console.warn('[Agent 标题生成] 标题请求异常:', { channelId, modelId }, error)
+      return null
     }
   }
 
