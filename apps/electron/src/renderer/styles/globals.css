@@ -3550,3 +3550,30 @@ body {
     font-size: 26px;
   }
 }
+
+/* ===== 浮层预览（Floating Preview） =====
+ * 与商业版 0.22.28 产物逐值一致：进入/退出动画、完成徽章的描边绘制，以及减少动态效果分支。
+ * 时长由卡片写入的 --preview-exit-duration 提供，这里不写死，便于两处保持一致。
+ */
+
+/* 紧凑窗口里浮层会让可用区域过窄，直接隐藏。作用域不能去掉：
+ * 产物里这条是 `.compact-window .floating-preview-dock`，若写成全局选择器，
+ * 正常的 Agent 会话里整个停靠容器会被判为 display:none，预览卡永远不出现。 */
+.compact-window .floating-preview-dock{display:none}
+
+.floating-preview-surface{transform-origin:center bottom;animation:floating-preview-enter .46s cubic-bezier(.22,1,.36,1) both}
+.floating-preview-surface[data-state=exiting]{animation:floating-preview-exit var(--preview-exit-duration) ease-in-out both}
+
+.floating-preview-completion-badge{animation:floating-preview-completion-enter .24s cubic-bezier(.16,1,.3,1) both}
+.floating-preview-completion-check{stroke-dasharray:1;animation:floating-preview-completion-draw .32s ease-out .1s both}
+
+@keyframes floating-preview-enter{0%{opacity:0;transform:translateY(8px) scale(.965)}65%{opacity:1;transform:translateY(-1px) scale(1.008)}to{opacity:1;transform:translateY(0) scale(1)}}
+@keyframes floating-preview-exit{0%{opacity:1;transform:translateY(0) scale(1)}25%{opacity:1;transform:translateY(-1px) scale(1.006)}to{opacity:0;transform:translateY(5px) scale(.97)}}
+@keyframes floating-preview-completion-enter{0%{opacity:0;transform:scale(.75)}to{opacity:1;transform:scale(1)}}
+@keyframes floating-preview-completion-draw{0%{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+
+@media (prefers-reduced-motion: reduce) {
+  .floating-preview-surface{animation:none}
+  .floating-preview-surface[data-state=exiting]{animation:none;opacity:0}
+  .floating-preview-completion-badge,.floating-preview-completion-check{animation:none}
+}

@@ -23,6 +23,8 @@ import { WorkspaceMemoryChangeObserver } from '@/components/agent-skills/Workspa
 import { settingsOpenAtom } from '@/atoms/settings-tab'
 import { WindowControls } from '@/components/WindowControls'
 import { SettingsPanel } from '@/components/settings/SettingsPanel'
+import { FloatingPreviewDock } from '@/components/preview/floating-preview-shell'
+import { ComputerUsePreviewCard } from '@/components/preview/ComputerUsePreviewCard'
 import { detectIsWindows } from '@/lib/platform'
 import { SIDEBAR_RAIL_WIDTH } from './sidebar-rail'
 import { getWindowTitlebarContentInsetClass } from '@/lib/window-titlebar-layout'
@@ -409,6 +411,15 @@ export function AppShell(): React.ReactElement {
               {/* 全局 Toast 固定在 Agent 历史主区右上角，不进入右侧原生浏览器面板。 */}
               <Toaster position="top-right" offset={{ top: 58, right: 12 }} className="agent-history-toaster" />
             </div>
+
+            {/* 浮层预览：Computer Use 正在操作的窗口/桌面实时镜像。
+                挂在主区与右侧面板之间，与商业版一致——它属于这两栏之上的浮层，
+                不进入任一侧的排版流，因此右侧面板开合不会把它挤走。 */}
+            {currentSessionId && !settingsOpen && (
+              <FloatingPreviewDock>
+                <ComputerUsePreviewCard sessionId={currentSessionId} />
+              </FloatingPreviewDock>
+            )}
 
             {/* 右侧边栏：Agent 文件面板 */}
             {showRightPanel && (
