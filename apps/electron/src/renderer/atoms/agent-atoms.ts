@@ -934,6 +934,15 @@ export const agentNonGitFileChangesAtom = atom<Map<string, SessionFileChange[]>>
 export const agentFileChangesCurrentRunAtom = atom<Map<string, string>>(new Map())
 
 /**
+ * 用户已经查看过改动的运行轮次：Map<sessionId, runId>。
+ *
+ * 与 [[agentDiffUnseenChangesAtom]] 的会话级布尔互补：布尔只表达「读过没读过」，
+ * 这里记录「读到的是哪一轮」，用来判断任务结束后是否要重新提示并展开改动区。
+ * 用户切到改动页签时写入当前 run ID。
+ */
+export const agentViewedChangeRunAtom = atom<Map<string, string>>(new Map())
+
+/**
  * Diff 数据缓存 — 按 session 隔离，存放上一次 IPC 拉取到的未暂存改动结果。
  *
  * 让 DiffChangesList 切走再切回时能立即拿到旧数据渲染（SWR 模式），

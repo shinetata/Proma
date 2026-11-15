@@ -51,6 +51,7 @@ import {
   agentSelectedWorktreeAtom,
   agentNonGitFileChangesAtom,
   agentFileChangesCurrentRunAtom,
+  agentViewedChangeRunAtom,
   agentSidePanelOpenAtomFamily,
   revealChangedWorkspaceComponentAtom,
   agentSideDelegationMapAtom,
@@ -67,7 +68,8 @@ import {
 } from '@/atoms/notifications'
 import { tabsAtom, activeTabIdAtom, activeSessionIdAtom, openTab, updateTabTitle } from '@/atoms/tab-atoms'
 import type { AgentStreamState } from '@/atoms/agent-atoms'
-import { agentDiffUnseenChangesAtom, agentDiffUnseenFilesAtom } from '@/atoms/agent-atoms'
+import { agentDiffUnseenChangesAtom, agentDiffUnseenFilesAtom, isUserPriorityWorkspaceComponentTab } from '@/atoms/agent-atoms'
+import { hasUnviewedRunChanges, shouldAutoRevealChanges } from '@/lib/agent-change-reveal'
 import { channelsAtom } from '@/atoms/channel-atoms'
 import {
   getPreviewContentRefreshKey,
@@ -1773,6 +1775,48 @@ export function useGlobalAgentListeners(): void {
           })
           return map
         })
+
+        // 任务真正结束（非软空闲态）且本轮有用户尚未查看的文件改动时，把右侧切到改动区。
+        // 判定与 revealChangedWorkspaceComponentAtom 一致地克制：用户在读 Skills / 记忆时不抢焦点。
+        // 只处理当前激活会话：后台会话的右侧工作区并不在用户眼前，提前展开并清除未查看标记会掩盖后续提示。
+        if (!backgroundTasksPending && data.sessionId === store.get(currentAgentSessionIdAtom)) {
+          const revealedSessionId = data.sessionId
+          const currentRunId = store.get(agentFileChangesCurrentRunAtom).get(revealedSessionId)
+          const hasUnviewedChanges = hasUnviewedRunChanges({
+            currentRunId,
+            viewedRunId: store.get(agentViewedChangeRunAtom).get(revealedSessionId),
+            gitChangesUnseen: store.get(agentDiffUnseenChangesAtom).get(revealedSessionId),
+            nonGitChanges: store.get(agentNonGitFileChangesAtom).get(revealedSessionId),
+          })
+          const sidePanelOpen = store.get(agentSidePanelOpenAtomFamily(revealedSessionId))
+          const activeTab = store.get(agentDiffPanelTabAtom).get(revealedSessionId)
+          if (currentRunId && shouldAutoRevealChanges({
+            hasUnviewedChanges,
+            sidePanelOpen,
+            preservesUserFocus: isUserPriorityWorkspaceComponentTab(activeTab),
+          })) {
+            store.set(agentSidePanelOpenAtomFamily(revealedSessionId), true)
+            store.set(agentDiffPanelTabAtom, (previous) => {
+              if (previous.get(revealedSessionId) === 'changes') return previous
+              const next = new Map(previous)
+              next.set(revealedSessionId, 'changes')
+              return next
+            })
+            // 自动展开后改动区已在眼前，立即记为已查看，避免下一轮完成前一直提示。
+            store.set(agentViewedChangeRunAtom, (previous) => {
+              if (previous.get(revealedSessionId) === currentRunId) return previous
+              const next = new Map(previous)
+              next.set(revealedSessionId, currentRunId)
+              return next
+            })
+            store.set(agentDiffUnseenChangesAtom, (previous) => {
+              if (previous.get(revealedSessionId) === false) return previous
+              const next = new Map(previous)
+              next.set(revealedSessionId, false)
+              return next
+            })
+          }
+        }
 
         const completionParentSessionId = completionSession?.parentSessionId
         if (data.triggeredBy === 'delegation' || completionSession?.sourceDelegationId) {

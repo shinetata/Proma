@@ -3403,6 +3403,25 @@ const SESSION_ACCENT_INDICATOR_CLASS: Record<SessionLeftAccent, string> = {
   green: 'bg-green-500',
 }
 
+/**
+ * 标题前的运行状态点：只有非 idle 状态才渲染。
+ * 与左侧 accent 并存，accent 表达整行的状态底色，状态点负责在标题行首给出即时可读的指示。
+ */
+const SESSION_STATUS_DOT_CLASS: Record<SessionIndicatorStatus, string> = {
+  idle: 'hidden',
+  running: 'bg-blue-500 animate-pulse',
+  blocked: 'bg-orange-500',
+  completed: 'bg-green-500',
+}
+
+/** 状态点的可访问名称；idle 不渲染，占位为空串。 */
+const SESSION_STATUS_DOT_LABEL: Record<SessionIndicatorStatus, string> = {
+  idle: '',
+  running: '会话运行中',
+  blocked: '需要确认',
+  completed: '已完成',
+}
+
 function getSessionLeftAccent(status: SessionIndicatorStatus): SessionLeftAccent | undefined {
   if (status === 'blocked') return 'orange'
   if (status === 'running') return 'blue'
@@ -3646,6 +3665,16 @@ const AgentSessionItem = React.memo(function AgentSessionItem({
     </>
   )
 
+  // 标题行首的运行状态点：idle 不渲染，running 用 animate-pulse 表达进行中
+  const statusDot = indicatorStatus === 'idle' ? null : (
+    <span
+      role="img"
+      aria-label={SESSION_STATUS_DOT_LABEL[indicatorStatus]}
+      title={SESSION_STATUS_DOT_LABEL[indicatorStatus]}
+      className={cn('flex-shrink-0 size-1.5 rounded-full', SESSION_STATUS_DOT_CLASS[indicatorStatus])}
+    />
+  )
+
   const starButton = (
     <SafeTooltip content={session.starred ? '取消收藏' : '收藏会话（不会被自动归档）'} side="top">
       <button
@@ -3725,11 +3754,12 @@ const AgentSessionItem = React.memo(function AgentSessionItem({
             active && leftAccent !== 'orange' && 'bg-foreground/[0.08]',
           )}
         >
-          {leftAccent && (
+          {/* 左侧状态竖条只在 blocked 时上色：running/completed 的配色交给标题前的状态点，避免重复提示 */}
+          {leftAccent === 'orange' && (
             <span
               className={cn(
                 'absolute inset-y-0 left-0 w-[3px] rounded-l-md pointer-events-none',
-                leftAccent ? SESSION_ACCENT_INDICATOR_CLASS[leftAccent] : 'bg-primary',
+                SESSION_ACCENT_INDICATOR_CLASS.orange,
               )}
             />
           )}
@@ -3737,7 +3767,7 @@ const AgentSessionItem = React.memo(function AgentSessionItem({
             {layout === 'favorite' ? (
               <div className="favorite-session-content">
                 <div className="favorite-session-copy">
-                  <div className={cn('favorite-session-title', active ? 'text-foreground' : 'text-foreground/90')}>{titleNode}</div>
+                  <div className={cn('favorite-session-title', statusDot ? 'gap-1.5' : undefined, active ? 'text-foreground' : 'text-foreground/90')}>{statusDot}{titleNode}</div>
                   {workspaceName && (
                     <div title={workspaceName} className="favorite-session-context truncate text-[length:calc(13px+var(--reading-font-size-offset,0px))] leading-5 text-foreground/60">
                       {workspaceName}
@@ -3751,6 +3781,7 @@ const AgentSessionItem = React.memo(function AgentSessionItem({
                 'flex items-center gap-1.5 truncate text-[length:calc(15px+var(--reading-font-size-offset,0px))] font-medium leading-5',
                 active ? 'text-foreground' : 'text-foreground/90',
               )}>
+                {statusDot}
                 {leadingIcons}
                 {titleNode}
                 {starButton}
