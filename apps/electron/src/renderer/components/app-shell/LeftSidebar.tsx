@@ -11,7 +11,7 @@
 import * as React from 'react'
 import { useAtom, useSetAtom, useAtomValue, useStore } from 'jotai'
 import { toast } from 'sonner'
-import { Pin, PinOff, Star, Settings, Plus, Trash2, Pencil, PanelLeft, PanelRight, ArrowRightLeft, Search, Archive, ArchiveRestore, ArrowLeft, MessageSquare, MoreHorizontal, FolderOpen, FolderClosed, FolderInput, FolderPlus, Clock, CalendarDays, ChevronRight, ChevronDown, ChevronUp, ChevronsDownUp, ListTodo, GitBranch, Info, Bookmark, LibraryBig, Plug, House } from 'lucide-react'
+import { Pin, PinOff, Star, Settings, Plus, Trash2, Pencil, PanelLeft, PanelRight, ArrowRightLeft, Search, Archive, ArchiveRestore, ArrowLeft, MessageSquare, MoreHorizontal, FolderOpen, FolderClosed, FolderInput, FolderPlus, Clock, CalendarDays, ChevronRight, ChevronDown, ChevronsDownUp, ListTodo, GitBranch, Info, Bookmark, LibraryBig, Plug, House } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip'
 import { SearchDialog } from './SearchDialog'
@@ -208,6 +208,9 @@ const FAVORITE_ROW_ESTIMATE_SIZE = 56
 const PROJECT_SESSION_RECENT_WINDOW_MS = 3 * 86_400_000
 /** 点击"显示更多"时每次额外展开的会话数量 */
 const PROJECT_SESSION_EXPAND_STEP = 10
+/** 项目会话列表底部的文字操作（展开其余 N 个会话／收起，商业版 kR） */
+const SESSION_LIST_CONTROL_LINK_CLASS =
+  'rounded-md text-left text-[12px] leading-5 text-foreground/40 transition-colors hover:text-foreground/70 titlebar-no-drag'
 const SESSION_QUICK_SWITCH_HINT_DELAY_MS = 1000
 const SESSION_QUICK_SWITCH_LIMIT = 9
 const SESSION_QUICK_SWITCH_KEYDOWN_EVENT = 'proma:session-quick-switch-keydown'
@@ -2523,38 +2526,26 @@ export function LeftSidebar({ width, noTransition, utilityRailOnly = false, comp
           if (visible.hiddenCount > 0 || extraCount > 0) {
             rows.push({
               id: `agent-project-controls-${group.workspace.id}`,
-              estimateSize: 34,
+              estimateSize: 28,
               content: (
-                <div className="ml-[18px] flex items-center gap-0.5 pt-0.5">
+                <div className="ml-[18px] mr-1 flex h-7 items-center gap-3">
                   {visible.hiddenCount > 0 && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button
-                          type="button"
-                          aria-label={`显示更多会话，还有 ${visible.hiddenCount} 个`}
-                          onClick={() => handleShowMoreSessions(group.workspace.id)}
-                          className="flex size-7 items-center justify-center rounded-md text-foreground/35 hover:bg-foreground/[0.04] hover:text-foreground/65 transition-colors titlebar-no-drag"
-                        >
-                          <ChevronDown size={14} />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent side="right">{`显示更多会话（还有 ${visible.hiddenCount} 个）`}</TooltipContent>
-                    </Tooltip>
+                    <button
+                      type="button"
+                      onClick={() => handleShowMoreSessions(group.workspace.id)}
+                      className={SESSION_LIST_CONTROL_LINK_CLASS}
+                    >
+                      {`展开其余 ${visible.hiddenCount} 个会话`}
+                    </button>
                   )}
                   {extraCount > 0 && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button
-                          type="button"
-                          aria-label="收起额外会话"
-                          onClick={() => handleCollapseExtraSessions(group.workspace.id)}
-                          className="flex size-7 items-center justify-center rounded-md text-foreground/35 hover:bg-foreground/[0.04] hover:text-foreground/65 transition-colors titlebar-no-drag"
-                        >
-                          <ChevronUp size={14} />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent side="right">收起额外会话</TooltipContent>
-                    </Tooltip>
+                    <button
+                      type="button"
+                      onClick={() => handleCollapseExtraSessions(group.workspace.id)}
+                      className={SESSION_LIST_CONTROL_LINK_CLASS}
+                    >
+                      收起
+                    </button>
                   )}
                 </div>
               ),
@@ -4400,37 +4391,25 @@ const AgentProjectGroupItem = React.memo(function AgentProjectGroupItem({
               })}
 
               {(hiddenCount > 0 || expanded) && (
-                <div className="flex items-center gap-0.5 pt-0.5">
+                <div className="ml-[18px] mr-1 flex h-7 items-center gap-3">
                   {hiddenCount > 0 && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button
-                          type="button"
-                          aria-label={`显示更多会话，还有 ${hiddenCount} 个`}
-                          onClick={() => onShowMore(group.workspace.id)}
-                          className="flex size-7 items-center justify-center rounded-md text-foreground/35 hover:bg-foreground/[0.04] hover:text-foreground/65 transition-colors titlebar-no-drag"
-                        >
-                          <ChevronDown size={14} />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent side="right">{`显示更多会话（还有 ${hiddenCount} 个）`}</TooltipContent>
-                    </Tooltip>
+                    <button
+                      type="button"
+                      onClick={() => onShowMore(group.workspace.id)}
+                      className={SESSION_LIST_CONTROL_LINK_CLASS}
+                    >
+                      {`展开其余 ${hiddenCount} 个会话`}
+                    </button>
                   )}
 
                   {expanded && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button
-                          type="button"
-                          aria-label="收起额外会话"
-                          onClick={() => onCollapseExtra(group.workspace.id)}
-                          className="flex size-7 items-center justify-center rounded-md text-foreground/35 hover:bg-foreground/[0.04] hover:text-foreground/65 transition-colors titlebar-no-drag"
-                        >
-                          <ChevronUp size={14} />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent side="right">收起额外会话</TooltipContent>
-                    </Tooltip>
+                    <button
+                      type="button"
+                      onClick={() => onCollapseExtra(group.workspace.id)}
+                      className={SESSION_LIST_CONTROL_LINK_CLASS}
+                    >
+                      收起
+                    </button>
                   )}
                 </div>
               )}
