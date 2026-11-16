@@ -10,6 +10,7 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import type { WorkspaceMemoryFileDiff } from '@proma/shared'
 import {
   assertMemoryPath,
   memoryPaths,
@@ -36,12 +37,7 @@ export interface KnowledgeFileChange {
   changedAt: number
   diffAvailable: boolean
   preview?: string
-  diff?: {
-    context: string[]
-    removed: string[]
-    added: string[]
-    truncated: boolean
-  }
+  diff?: WorkspaceMemoryFileDiff
 }
 
 interface ChangeTarget {

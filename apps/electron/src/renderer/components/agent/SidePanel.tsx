@@ -82,11 +82,12 @@ import {
 } from '@/atoms/agent-atoms'
 import type { AgentSidePanelTab, AgentExplorationBranchTab, WorkspaceComponentTab } from '@/atoms/agent-atoms'
 import { WorkspaceMemoryTab } from '@/components/agent-skills/WorkspaceMemoryTab'
+import { WorkspaceMemoryChangeShelf, mergeChange } from '@/components/agent-skills/WorkspaceMemoryChangeShelf'
 import { AgentSkillsView } from '@/components/agent-skills/AgentSkillsView'
 import { PlanningView } from '@/components/planning/PlanningView'
 import { AutomationFormView } from '@/components/automation/AutomationFormView'
 import { automationFormAtom } from '@/atoms/automation-atoms'
-import { memoryFileNavigationAtom, workspaceMemoryChangesAtom } from '@/atoms/memory-change-atoms'
+import { memoryFileNavigationAtom, sessionMemoryChangesAtom, workspaceMemoryChangesAtom } from '@/atoms/memory-change-atoms'
 import {
   browserPanelMinimizedMapAtom,
   browserPanelOpenMapAtom,
@@ -113,7 +114,7 @@ import {
 import { PreviewPanel } from '@/components/diff/PreviewPanel'
 import { clearPreviewContentCacheForFile } from '@/lib/preview-content-cache'
 import { useOpenPreview } from '@/components/diff/preview-opener'
-import type { FileEntry, AgentPendingFile, AgentSessionMeta, SDKMessage, WorktreeInfo } from '@proma/shared'
+import type { FileEntry, AgentPendingFile, AgentSessionMeta, SDKMessage, WorktreeInfo, WorkspaceMemoryFileChange } from '@proma/shared'
 import { setFilePanelDragData, getMediaTypeFromFilename, dispatchInsertFileMention } from '@/lib/file-panel-drag'
 import { CLOSE_ACTIVE_RIGHT_WORKSPACE_TAB_EVENT } from '@/lib/right-workspace-events'
 import {
@@ -458,6 +459,8 @@ function ExplorationBringBackAction({
     </Tooltip>
   )
 }
+
+const EMPTY_MEMORY_CHANGES: readonly WorkspaceMemoryFileChange[] = []
 
 interface SidePanelProps {
   sessionId: string
@@ -894,9 +897,24 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
 
   const agentStreamState = useAtomValue(agentSessionStreamingStateAtomFamily(sessionId))
   const memoryChangesMap = useAtomValue(workspaceMemoryChangesAtom)
+  const sessionMemoryChangesMap = useAtomValue(sessionMemoryChangesAtom)
+  const setSessionMemoryChanges = useSetAtom(sessionMemoryChangesAtom)
   const setMemoryNavigationRequest = useSetAtom(memoryFileNavigationAtom)
   const latestMemoryChange = workspaceSlug ? memoryChangesMap.get(workspaceSlug)?.[0] : undefined
+  /** 当前会话的「知识更新」变更列表；空列表时该标签页收起。 */
+  const sessionMemoryChanges = React.useMemo(
+    () => sessionMemoryChangesMap.get(sessionId) ?? EMPTY_MEMORY_CHANGES,
+    [sessionId, sessionMemoryChangesMap],
+  )
   const lastActivatedMemoryChangeRef = React.useRef<string | null>(null)
+  const dismissSessionMemoryChanges = React.useCallback(() => {
+    setSessionMemoryChanges((previous) => {
+      if (!previous.has(sessionId)) return previous
+      const next = new Map(previous)
+      next.delete(sessionId)
+      return next
+    })
+  }, [sessionId, setSessionMemoryChanges])
   const [launcherTabsMap, setLauncherTabsMap] = useAtom(workspaceLauncherTabsMapAtom)
   const launcherTabs = React.useMemo(() => launcherTabsMap.get(sessionId) ?? [], [launcherTabsMap, sessionId])
   const activeLauncherId = getLauncherIdFromSidePanelTab(activeTab)
@@ -913,7 +931,7 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
   }, [sessionId, setLauncherTabsMap])
   const effectiveActiveTab: AgentSidePanelTab =
     // `temporary-agent` 是旧的单分支内存状态；新状态使用 exploration:<sessionId>。
-    activeTab === 'temporary-agent' || (activeLauncherId !== null && !launcherTabs.includes(activeLauncherId)) || (activeExplorationSessionId !== null && !activeExplorationBranch) || (activeTab === 'delegation' && !selectedDelegationSession) || (activeTerminalId !== null && !terminalTabs.some((terminal) => terminal.terminalId === activeTerminalId))
+    activeTab === 'temporary-agent' || (activeLauncherId !== null && !launcherTabs.includes(activeLauncherId)) || (activeExplorationSessionId !== null && !activeExplorationBranch) || (activeTab === 'delegation' && !selectedDelegationSession) || (activeTerminalId !== null && !terminalTabs.some((terminal) => terminal.terminalId === activeTerminalId)) || (activeTab === 'memory-changes' && sessionMemoryChanges.length === 0)
       ? 'files'
       : isWorkspaceComponentTab(activeTab) && (!workspaceSlug || !workspaceComponentTabs.includes(activeTab) || !isWorkspaceComponentEnabled(activeTab))
         ? 'files'
@@ -937,22 +955,45 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
   }, [sessionId, setSplitMap])
 
   // memory 写入不能沿用通用组件激活：只有 watcher 捕获真实文件变更后才能生成受限 Diff。
-  // SidePanel 按 session 挂载，因此只会为正在运行的来源 session 路由这次 Diff；其他会话不受影响。
+  // 知识写入不再挤进项目记忆 Tab：单独开一个「知识更新」标签页，列表只记本会话自己的写入。
+  // SidePanel 按 session 挂载，因此只会为正在运行的来源 session 路由这次变更；其他会话不受影响。
   React.useEffect(() => {
     const runStartedAt = agentStreamState?.startedAt
     if (!agentStreamState?.running || !runStartedAt || !latestMemoryChange || latestMemoryChange.changedAt < runStartedAt) return
     const changeId = `${latestMemoryChange.relativePath}:${latestMemoryChange.changedAt}`
     if (lastActivatedMemoryChangeRef.current === changeId) return
     lastActivatedMemoryChangeRef.current = changeId
-    setWorkspaceComponentTabs((previous) => previous.includes('memory') ? previous : [...previous, 'memory'])
+    setSessionMemoryChanges((previous) => {
+      const next = new Map(previous)
+      next.set(sessionId, mergeChange(previous.get(sessionId) ?? EMPTY_MEMORY_CHANGES, latestMemoryChange))
+      return next
+    })
 
     // 用户正在阅读 Skills 或项目记忆时，只保留新变更，不抢焦点或覆盖其当前文件。
     if (isOpen && isUserPriorityWorkspaceComponentTab(effectiveActiveTab)) return
 
-    setMemoryNavigationRequest({ workspaceSlug: workspaceSlug!, relativePath: latestMemoryChange.relativePath, mode: 'change' })
+    setIsOpen(true)
+    onTabChange('memory-changes')
+  }, [agentStreamState?.running, agentStreamState?.startedAt, effectiveActiveTab, isOpen, latestMemoryChange, onTabChange, sessionId, setSessionMemoryChanges, setIsOpen])
+
+  /** 「知识更新」卡片里的「查看」：有绝对路径就开预览，只有分类标签则回到项目记忆编辑器。 */
+  const handleMemoryChangeOpen = React.useCallback((change: WorkspaceMemoryFileChange) => {
+    if (change.kind === 'deleted') return
+    if (change.absolutePath) {
+      openPreview(sessionId, {
+        filePath: change.absolutePath,
+        previewOnly: true,
+        readOnly: false,
+        unrestricted: true,
+      })
+      return
+    }
+    if (!workspaceSlug) return
+    setWorkspaceComponentTabs((previous) => (previous.includes('memory') ? previous : [...previous, 'memory']))
+    setMemoryNavigationRequest({ workspaceSlug, relativePath: change.relativePath, mode: 'edit' })
     setIsOpen(true)
     onTabChange('memory')
-  }, [agentStreamState?.running, agentStreamState?.startedAt, effectiveActiveTab, isOpen, latestMemoryChange, onTabChange, setIsOpen, setMemoryNavigationRequest, setWorkspaceComponentTabs, workspaceSlug])
+  }, [onTabChange, openPreview, sessionId, setMemoryNavigationRequest, setWorkspaceComponentTabs, setIsOpen, workspaceSlug])
 
   const handleClosePreviewTab = React.useCallback((previewId: string) => {
     const closingFile = previewFiles.find((file) => getPreviewFileId(file) === previewId)
@@ -1314,6 +1355,12 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
       }
       return { id: component, ...meta[component], closable: true }
     }),
+    ...(sessionMemoryChanges.length > 0 ? [{
+      id: 'memory-changes' as const,
+      label: `知识更新 · ${sessionMemoryChanges.length}`,
+      icon: <LibraryBig className="size-4" />,
+      closable: true,
+    }] : []),
     ...launcherTabs.map((launcherId) => ({
       id: getLauncherSidePanelTab(launcherId),
       label: '新建标签页',
@@ -1353,7 +1400,7 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
       closable: true,
       activity: showBrowserActivity && activeBrowserTabId !== tab.tabId && browserState.activeTabId === tab.tabId,
     })) ?? []),
-  ], [activeBrowserTabId, browserState, launcherTabs, previewFiles, selectedDelegationSession, selectedDelegationStatus, sessions, showBrowserActivity, sideTemporaryAgents, terminalTabs, workspaceComponentTabs])
+  ], [activeBrowserTabId, browserState, launcherTabs, previewFiles, selectedDelegationSession, selectedDelegationStatus, sessions, sessionMemoryChanges.length, showBrowserActivity, sideTemporaryAgents, terminalTabs, workspaceComponentTabs])
   workspaceTabsRef.current = workspaceTabs
 
   React.useEffect(() => {
@@ -1397,6 +1444,11 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
       returnToPreviousTabAfterClose(tab)
       return
     }
+    if (tab === 'memory-changes') {
+      dismissSessionMemoryChanges()
+      returnToPreviousTabAfterClose(tab)
+      return
+    }
     if (isWorkspaceComponentTab(tab)) {
       setWorkspaceComponentTabs((previous) => previous.filter((component) => component !== tab))
       returnToPreviousTabAfterClose(tab)
@@ -1409,7 +1461,7 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
     if (tab === 'delegation') { handleCloseDelegationTab(); return }
     const browserTabId = getBrowserTabIdFromSidePanelTab(tab)
     if (browserTabId) void handleCloseBrowserTab(browserTabId)
-  }, [exitSplitInsteadOfClosingBoundTab, handleCloseBrowserTab, handleCloseDelegationTab, handleCloseExplorationTab, handleClosePreviewTab, removeLauncherTab, returnToPreviousTabAfterClose, sessionId, setTerminalTabsMap, setWorkspaceComponentTabs])
+  }, [dismissSessionMemoryChanges, exitSplitInsteadOfClosingBoundTab, handleCloseBrowserTab, handleCloseDelegationTab, handleCloseExplorationTab, handleClosePreviewTab, removeLauncherTab, returnToPreviousTabAfterClose, sessionId, setTerminalTabsMap, setWorkspaceComponentTabs])
 
   React.useEffect(() => {
     const handleCloseActiveWorkspaceTab = (event: Event) => {
@@ -1616,6 +1668,13 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
       >
         <AgentView sessionId={paneDelegationSession.id} embedded />
       </SideAgentSessionContent>
+    ) : paneTab === 'memory-changes' ? (
+      <WorkspaceMemoryChangeShelf
+        changes={sessionMemoryChanges}
+        onOpenFile={handleMemoryChangeOpen}
+        onDismissChanges={dismissSessionMemoryChanges}
+        className="h-full min-h-0 overflow-y-auto scrollbar-thin bg-content-area p-3"
+      />
     ) : paneTab === 'todos' ? (
       <PlanningView embedded componentTab="todos" />
     ) : paneTab === 'calendar' ? (

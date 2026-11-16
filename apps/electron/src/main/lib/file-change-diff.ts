@@ -7,20 +7,14 @@
 
 import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync } from 'node:fs'
+import type { WorkspaceMemoryFileDiff } from '@proma/shared'
+import { diffTextLines } from './line-diff'
 
 export const MAX_DIFF_FILE_BYTES = 96 * 1024
-export const MAX_DIFF_LINES = 8
 
 export interface FileSnapshot {
   signature: string
   text?: string
-}
-
-export interface FileDiffPayload {
-  context: string[]
-  removed: string[]
-  added: string[]
-  truncated: boolean
 }
 
 export interface FileChange {
@@ -29,7 +23,7 @@ export interface FileChange {
   changedAt: number
   diffAvailable: boolean
   preview?: string
-  diff?: FileDiffPayload
+  diff?: WorkspaceMemoryFileDiff
 }
 
 function sha256(value: Buffer | string): string {
@@ -67,26 +61,14 @@ export function createFileChange(
     return { relativePath, kind, changedAt, diffAvailable: false }
   }
 
-  const previous = (before?.text ?? '').split(/\r?\n/)
-  const next = (after?.text ?? '').split(/\r?\n/)
-  let prefix = 0
-  while (prefix < previous.length && prefix < next.length && previous[prefix] === next[prefix]) prefix += 1
-  let suffix = 0
-  while (suffix < previous.length - prefix && suffix < next.length - prefix && previous[previous.length - suffix - 1] === next[next.length - suffix - 1]) suffix += 1
-
-  const removed = previous.slice(prefix, previous.length - suffix)
-  const added = next.slice(prefix, next.length - suffix)
+  const { hunks, truncated, removedTotal, addedTotal } = diffTextLines(before?.text ?? '', after?.text ?? '')
   return {
     relativePath,
     kind,
     changedAt,
     diffAvailable: true,
-    preview: firstMeaningfulLine(added) ?? firstMeaningfulLine(removed),
-    diff: {
-      context: previous.slice(Math.max(0, prefix - 1), prefix),
-      removed: removed.slice(0, MAX_DIFF_LINES),
-      added: added.slice(0, MAX_DIFF_LINES),
-      truncated: removed.length > MAX_DIFF_LINES || added.length > MAX_DIFF_LINES,
-    },
+    preview: firstMeaningfulLine(hunks.flatMap((hunk) => hunk.added.map((line) => line.text)))
+      ?? firstMeaningfulLine(hunks.flatMap((hunk) => hunk.removed.map((line) => line.text))),
+    diff: { hunks, truncated, removedTotal, addedTotal },
   }
 }

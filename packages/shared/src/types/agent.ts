@@ -1324,6 +1324,38 @@ export interface SkillFileContent {
   size: number
 }
 
+/** 行内差异区间（按 UTF-16 偏移），用于词级高亮。 */
+export interface WorkspaceMemoryDiffSpan {
+  start: number
+  end: number
+}
+
+/** diff 中的一行；line 为文件内的行号（1 起）。 */
+export interface WorkspaceMemoryDiffLine {
+  line: number
+  text: string
+}
+
+/** 一段连续变更及其前一行上下文。 */
+export interface WorkspaceMemoryDiffHunk {
+  context: string[]
+  removed: WorkspaceMemoryDiffLine[]
+  added: WorkspaceMemoryDiffLine[]
+  /** 新增与删除行一一对应时给出词级差异；对不上或过长时为 undefined。 */
+  wordSpans?: {
+    removed: Array<WorkspaceMemoryDiffSpan[] | null>
+    added: Array<WorkspaceMemoryDiffSpan[] | null>
+  }
+}
+
+/** 受限文本 diff：只保留少量 hunk，超出部分计入总数并标记 truncated。 */
+export interface WorkspaceMemoryFileDiff {
+  hunks: WorkspaceMemoryDiffHunk[]
+  truncated: boolean
+  removedTotal: number
+  addedTotal: number
+}
+
 /** 当前 Memory 页面订阅到的单个文件更新；仅携带受限的局部文本 diff。 */
 export interface WorkspaceMemoryFileChange {
   /** 分类标签，例如 `项目记忆/MEMORY.md`、`全局画像/user_profile.md`。 */
@@ -1335,12 +1367,7 @@ export interface WorkspaceMemoryFileChange {
   /** 超大或二进制文件仍会通知更新，但不传内容或 diff。 */
   diffAvailable: boolean
   preview?: string
-  diff?: {
-    context: string[]
-    removed: string[]
-    added: string[]
-    truncated: boolean
-  }
+  diff?: WorkspaceMemoryFileDiff
 }
 
 /** 工作区记忆文件摘要 */
