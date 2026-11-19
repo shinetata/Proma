@@ -4194,7 +4194,7 @@ export function registerIpcHandlers(): void {
         throw new Error('访问路径超出当前会话的授权范围')
       }
 
-      return listShallowDirectory(safePath)
+      return await listShallowDirectory(safePath)
     }
   )
 
@@ -4600,7 +4600,7 @@ export function registerIpcHandlers(): void {
         throw new Error('访问路径不在允许范围内')
       }
 
-      return listShallowDirectory(safePath)
+      return await listShallowDirectory(safePath)
     }
   )
 
