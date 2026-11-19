@@ -340,7 +340,7 @@ export interface DefaultAppInfo {
   name: string
   /** 应用绝对路径（macOS 为 .app bundle，Windows 为 .exe），用于点击打开/调试 */
   appPath: string
-  /** App 图标的 PNG dataURL；通过 Electron app.getFileIcon 抓取 */
+  /** App 图标的 PNG dataURL；macOS 优先用 sips 转 .icns，兜底用 app.getFileIcon(size:'normal') */
   iconDataUrl: string
 }
 

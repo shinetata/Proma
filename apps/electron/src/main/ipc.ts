@@ -479,6 +479,8 @@ import { buildSlackManifest } from './lib/slack/manifest'
 import { getWeChatConfig } from './lib/wechat-config'
 import { wechatBridge } from './lib/wechat-bridge'
 import { applyAppBundleIcon, getBundledResourcesDir, resolveAppIconPath } from './lib/app-icon'
+import { getAppIconDataUrl } from './lib/default-app-icon'
+import { runCmd } from './lib/run-cmd'
 
 /** 已知编辑器应用名称白名单（macOS） */
 const KNOWN_EDITORS = [
@@ -1009,87 +1011,6 @@ function extOf(filePath: string): string {
   const base = filePath.split(/[\\/]/).pop() ?? ''
   const dot = base.lastIndexOf('.')
   return dot > 0 ? base.slice(dot).toLowerCase() : ''
-}
-
-async function getAppIconDataUrl(appPath: string): Promise<string> {
-  // macOS: 用 sips 把 App bundle 的 .icns 转成 64×64 PNG 再读。
-  // 不要用 nativeImage.createFromPath(.icns) + resize ——某些 Electron 版本对多分辨率 .icns
-  // resize 时会 SIGTRAP 直接崩主进程。
-  if (process.platform === 'darwin' && appPath.endsWith('.app')) {
-    const dataUrl = await getMacAppIconViaSips(appPath)
-    if (dataUrl) return dataUrl
-  }
-
-  const icon = await app.getFileIcon(appPath, { size: 'large' })
-  if (icon.isEmpty()) return ''
-  return icon.toDataURL()
-}
-
-async function getMacAppIconViaSips(appPath: string): Promise<string> {
-  const { existsSync, readFileSync, unlinkSync, mkdtempSync } = await import('node:fs')
-  const { join } = await import('node:path')
-  const { tmpdir } = await import('node:os')
-
-  // 找 .icns 文件
-  const resourcesDir = join(appPath, 'Contents', 'Resources')
-  const plistPath = join(appPath, 'Contents', 'Info.plist')
-  let iconName: string | null = null
-  if (existsSync(plistPath)) {
-    const r = await runCmd('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIconFile', plistPath], { timeoutMs: 2000 })
-    if (r.status === 0) iconName = r.stdout.trim()
-  }
-  const candidates: string[] = []
-  if (iconName) candidates.push(join(resourcesDir, iconName.endsWith('.icns') ? iconName : `${iconName}.icns`))
-  candidates.push(join(resourcesDir, 'AppIcon.icns'), join(resourcesDir, 'app.icns'), join(resourcesDir, 'icon.icns'))
-  const icnsPath = candidates.find((p) => existsSync(p))
-  if (!icnsPath) return ''
-
-  const tmp = mkdtempSync(join(tmpdir(), 'proma-icon-'))
-  const outPath = join(tmp, 'icon.png')
-  try {
-    const r = await runCmd('sips', ['-s', 'format', 'png', '-Z', '64', icnsPath, '--out', outPath], { timeoutMs: 4000 })
-    if (r.status !== 0 || !existsSync(outPath)) return ''
-    const buf = readFileSync(outPath)
-    return `data:image/png;base64,${buf.toString('base64')}`
-  } finally {
-    try { if (existsSync(outPath)) unlinkSync(outPath) } catch { /* ignore */ }
-  }
-}
-
-/** 异步执行外部命令，超时即 kill；不经 shell，避免 shell 元字符注入。 */
-async function runCmd(
-  bin: string,
-  args: string[],
-  opts: { timeoutMs?: number; stdin?: string } = {},
-): Promise<{ status: number | null; stdout: string }> {
-  const { spawn } = await import('node:child_process')
-  const { timeoutMs = 4000, stdin } = opts
-  return new Promise((resolvePromise) => {
-    const child = spawn(bin, args, {
-      stdio: [stdin !== undefined ? 'pipe' : 'ignore', 'pipe', 'ignore'],
-    })
-    let stdout = ''
-    let settled = false
-    const finish = (status: number | null) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolvePromise({ status, stdout })
-    }
-    const timer = setTimeout(() => {
-      try { child.kill('SIGKILL') } catch { /* ignore */ }
-      finish(null)
-    }, timeoutMs)
-    child.on('error', () => finish(null))
-    child.on('close', (code) => finish(code))
-    if (child.stdout) {
-      child.stdout.setEncoding('utf8')
-      child.stdout.on('data', (chunk: string) => { stdout += chunk })
-    }
-    if (stdin !== undefined && child.stdin) {
-      child.stdin.end(stdin)
-    }
-  })
 }
 
 type CliCommandResult = { status: number | null; stdout: string }
