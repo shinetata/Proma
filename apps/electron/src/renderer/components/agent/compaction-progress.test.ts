@@ -1,7 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import type { SDKMessage } from '@proma/shared'
-import { getContextCompactionProgress, hasRenderableAssistantTurnContent, isCompactionControlHistoryGroup, shouldRenderLiveAssistantTurn } from './AgentMessages'
-import { shouldClearRetainedCompactionForResumedStream, shouldRestoreCompactionProgress } from './TaskProgressOverlay'
+import {
+  getContextCompactionProgress,
+  hasRenderableAssistantTurnContent,
+  isCompactionControlHistoryGroup,
+  shouldRenderCompactionRunningLine,
+  shouldRenderLiveAssistantTurn,
+} from './AgentMessages'
+import { shouldRetainTaskProgress } from './TaskProgressOverlay'
 
 function systemMessage(fields: Record<string, unknown>): SDKMessage {
   return { type: 'system', ...fields } as unknown as SDKMessage
@@ -11,7 +17,7 @@ function assistantMessage(): SDKMessage {
   return { type: 'assistant', message: { content: [] } } as unknown as SDKMessage
 }
 
-describe('context compaction progress overlay state', () => {
+describe('context compaction progress', () => {
   test('keeps the optimistic timer shell until a live assistant turn has visible content', () => {
     const assistantTurn = (content: unknown[], error?: { message: string }) => ({
       type: 'assistant-turn',
@@ -41,14 +47,24 @@ describe('context compaction progress overlay state', () => {
     expect(shouldRenderLiveAssistantTurn(contentTurn, true)).toBe(true)
   })
 
-  test('hides /compact control messages from conversation history', () => {
+  test('hides /compact control messages but keeps compaction results in conversation history', () => {
     expect(isCompactionControlHistoryGroup({
       type: 'user',
       message: { type: 'user', message: { content: [{ type: 'text', text: '/compact' }] } },
     } as never)).toBe(true)
+    // success / noop 现在渲染为对话内分隔行，不能再被历史分组过滤掉。
     expect(isCompactionControlHistoryGroup({
       type: 'system',
       message: { type: 'system', subtype: 'compact_boundary' },
+    } as never)).toBe(false)
+    expect(isCompactionControlHistoryGroup({
+      type: 'system',
+      message: { type: 'system', subtype: 'status', compact_result: 'noop', message: '无需压缩' },
+    } as never)).toBe(false)
+    // 压缩中的 system 提示由对话内运行行承载，不重复渲染分隔行。
+    expect(isCompactionControlHistoryGroup({
+      type: 'system',
+      message: { type: 'system', subtype: 'compacting' },
     } as never)).toBe(true)
     expect(isCompactionControlHistoryGroup({
       type: 'user',
@@ -56,37 +72,26 @@ describe('context compaction progress overlay state', () => {
     } as never)).toBe(false)
   })
 
+  test('shows the inline running line before the SDK emits a compacting message', () => {
+    const running = getContextCompactionProgress([], true, undefined)
 
-  test('shows a running state before the SDK emits a compacting message', () => {
-    expect(getContextCompactionProgress([], true, undefined)).toMatchObject({
+    expect(running).toMatchObject({
       status: 'running',
-      label: '正在整理上下文',
+      label: '正在压缩中',
     })
+    expect(shouldRenderCompactionRunningLine(running)).toBe(true)
+    expect(shouldRenderCompactionRunningLine(undefined)).toBe(false)
+    expect(shouldRenderCompactionRunningLine({
+      status: 'success',
+      label: '上下文已压缩',
+    })).toBe(false)
   })
 
-  test('retains a no-op terminal state after live messages are cleared', () => {
-    expect(getContextCompactionProgress([], false, {
+  test('does not render the running line after a terminal state is reached', () => {
+    expect(shouldRenderCompactionRunningLine(getContextCompactionProgress([], false, {
       status: 'noop',
       message: '当前上下文较小，暂时无需压缩。',
-    })).toMatchObject({
-      status: 'noop',
-      label: '当前上下文无需压缩',
-    })
-  })
-
-  test('does not restore an already dismissed success or no-op feedback state', () => {
-    expect(shouldRestoreCompactionProgress('success:上下文已压缩::', 'success:上下文已压缩::')).toBe(false)
-    expect(shouldRestoreCompactionProgress('noop:当前上下文无需压缩::', 'noop:当前上下文无需压缩::')).toBe(false)
-    expect(shouldRestoreCompactionProgress('running:正在整理上下文::', 'noop:当前上下文无需压缩::')).toBe(true)
-  })
-
-  test('clears retained compaction feedback when the same stream resumes normal work', () => {
-    const completed = { status: 'success' as const, label: '上下文已压缩' }
-
-    expect(shouldClearRetainedCompactionForResumedStream(true, undefined, completed)).toBe(true)
-    expect(shouldClearRetainedCompactionForResumedStream(false, undefined, completed)).toBe(false)
-    expect(shouldClearRetainedCompactionForResumedStream(true, completed, completed)).toBe(false)
-    expect(shouldClearRetainedCompactionForResumedStream(true, undefined, undefined)).toBe(false)
+    }))).toBe(false)
   })
 
   test('maps successful compaction to a terminal state', () => {
@@ -136,5 +141,13 @@ describe('context compaction progress overlay state', () => {
       status: 'failed',
       detail: 'provider unavailable',
     })
+  })
+})
+
+describe('task progress overlay', () => {
+  test('only retains finished task progress after the run ends', () => {
+    expect(shouldRetainTaskProgress(false, true)).toBe(true)
+    expect(shouldRetainTaskProgress(true, true)).toBe(false)
+    expect(shouldRetainTaskProgress(false, false)).toBe(false)
   })
 })

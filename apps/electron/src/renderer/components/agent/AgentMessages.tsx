@@ -38,7 +38,7 @@ import { ProcessExpandStateProvider, RunningStepPlaceholder, TurnProcessSummary 
 import { hasLiveFinalOutput } from './scroll-follow'
 import { AgentBrowserLinkProvider } from '@/components/browser/AgentBrowserLinkProvider'
 import { AgentHistorySelectionLayer } from './AgentHistorySelectionLayer'
-import { TaskProgressOverlay, type ContextCompactionProgress } from './TaskProgressOverlay'
+import { TaskProgressOverlay } from './TaskProgressOverlay'
 import { createMessageGroupRenderCache, groupMessagesForRendering } from './message-group-rendering'
 import type { AgentEventUsage, SDKAssistantMessage, SDKMessage, SDKSystemMessage, SDKTextBlock, SDKThinkingBlock } from '@proma/shared'
 import { getSDKCompactStatus } from '@proma/shared'
@@ -93,8 +93,21 @@ function getSDKMessageStableKey(message: SDKMessage): string {
   return key
 }
 
+export interface ContextCompactionProgress {
+  status: 'running' | 'success' | 'noop' | 'failed'
+  label: string
+  detail?: string
+  summary?: string
+}
+
+/**
+ * 对话历史中需要隐藏的压缩控制分组。
+ *
+ * 压缩结果（compact_boundary、noop）现在直接渲染为对话内分隔行（见 CompactStatusNotice），
+ * 压缩过程中的 system 提示由对话内运行行承载；用户自己输入的 /compact 仍不进入历史。
+ */
 export function isCompactionControlHistoryGroup(group: MessageGroup): boolean {
-  if (group.type === 'system') return getSDKCompactStatus(group.message) != null
+  if (group.type === 'system') return getSDKCompactStatus(group.message) === 'compacting'
   return group.type === 'user' && (extractUserText(group.message) ?? '').trim() === '/compact'
 }
 
@@ -114,6 +127,13 @@ export function hasRenderableAssistantTurnContent(group: MessageGroup): boolean 
 
 export function shouldRenderLiveAssistantTurn(group: MessageGroup, isLive: boolean): boolean {
   return !isLive || group.type !== 'assistant-turn' || hasRenderableAssistantTurnContent(group)
+}
+
+/** 对话内压缩状态行只在压缩仍在进行时出现；终态由历史分隔行或错误块承载。 */
+export function shouldRenderCompactionRunningLine(
+  progress: ContextCompactionProgress | undefined,
+): boolean {
+  return progress?.status === 'running'
 }
 
 export function getContextCompactionProgress(
@@ -139,7 +159,7 @@ export function getContextCompactionProgress(
   if (streamCompaction?.status === 'running') {
     return {
       status: 'running',
-      label: '正在整理上下文',
+      label: '正在压缩中',
       detail: '正在生成会话摘要，完成后可继续当前任务。',
     }
   }
@@ -192,7 +212,7 @@ export function getContextCompactionProgress(
   if (status === 'compacting' || isCompacting) {
     return {
       status: 'running',
-      label: '正在整理上下文',
+      label: '正在压缩中',
       detail: '正在生成会话摘要，完成后可继续当前任务。',
     }
   }
@@ -915,7 +935,7 @@ export const AgentMessages = React.memo(function AgentMessages({
     [liveMessages, streamState?.isCompacting, streamState?.contextCompaction],
   )
   // 压缩流程进行中（含收尾窗口：compact_boundary 已到但 result 未到）
-  // → 抑制 AgentRunningIndicator，避免压缩分隔符切换期间闪烁。
+  // → 抑制 AgentRunningIndicator，改由对话内的压缩状态行提示。
   // Pi 同一 stream 续跑后，getContextCompactionProgress 会清除终态反馈；此时即使旧标记尚未刷新，
   // 也必须恢复正常运行指示器。
   const suppressAgentRunning = streamState?.isCompacting
@@ -945,7 +965,7 @@ export const AgentMessages = React.memo(function AgentMessages({
     })
   }, [allGroups, liveMessages, streaming, streamState?.startedAt])
 
-  // 压缩过程由底部 Progress Overlay 独立承载，不占用对话历史、迷你地图或用户锚点。
+  // 压缩过程改由对话内状态行与分隔行承载，不占用底部任务浮层、迷你地图或用户锚点。
   // Pi 的 text_start/thinking_start 会产生没有可见 DOM 的空内容块；过滤掉对应的 live turn，
   // 直到有实际内容时再交给 transcript 渲染，避免与乐观计时器壳重复显示 assistant header。
   const visibleGroups = React.useMemo(
@@ -1088,6 +1108,16 @@ export const AgentMessages = React.memo(function AgentMessages({
                 onCompact={onCompact}
               />
 
+              {/* 压缩进行中：live turn 内容之后跟一行正文级别的纯文本提示，不抢运行指示器位置 */}
+              {shouldRenderCompactionRunningLine(contextCompaction) && (
+                <div
+                  role="status"
+                  className="mb-2 px-1 py-1 text-[length:var(--chat-body-font-size,15px)] text-muted-foreground"
+                >
+                  正在压缩中，这可能需要一点时间
+                </div>
+              )}
+
               {/* 有实时助手内容时：显示运行指示器或占位（防止 streaming 结束到 Actions Bar 出现之间的高度跳动） */}
               {hasLiveAssistantContent && !suppressAgentRunning && (
                 <div className="min-h-[28px]">
@@ -1119,7 +1149,6 @@ export const AgentMessages = React.memo(function AgentMessages({
           key={sessionId}
           activities={liveTaskActivities}
           streaming={streaming}
-          contextCompaction={contextCompaction}
         />
           </ConversationFollowController>
           <AgentHistorySelectionLayer
