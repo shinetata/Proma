@@ -176,7 +176,7 @@ function main(): void {
   console.log(`  ${color.bold}详细日志${color.reset}: ${opts.verbose ? '开启' : '关闭'}`)
   printSeparator()
 
-  const totalSteps = 8
+  const totalSteps = 12
   let step = 0
 
   // ── 步骤 1: 准备与当前目标平台/架构匹配的 OfficeCLI ──
@@ -197,7 +197,27 @@ function main(): void {
   printStepResult(results[results.length - 1])
   if (!results[results.length - 1].success) return printSummary(results)
 
-  // ── 步骤 3: 构建 Preload ──
+  // ── 步骤 3: 构建 Agent Runtime ──
+  // 独立 utility process 入口，主进程用 utilityProcess 启动它；缺失会让 Agent 直接
+  // 「Agent runtime exited (code=1)」，与模型无关。
+  step++
+  printStepStart(step, totalSteps, '构建 Agent Runtime (esbuild)')
+  results.push(
+    runStep('构建 Agent Runtime', 'bun', ['run', 'build:agent-runtime'], { verbose: opts.verbose })
+  )
+  printStepResult(results[results.length - 1])
+  if (!results[results.length - 1].success) return printSummary(results)
+
+  // ── 步骤 4: 构建 Terminal Runtime ──
+  step++
+  printStepStart(step, totalSteps, '构建 Terminal Runtime (esbuild)')
+  results.push(
+    runStep('构建 Terminal Runtime', 'bun', ['run', 'build:terminal-runtime'], { verbose: opts.verbose })
+  )
+  printStepResult(results[results.length - 1])
+  if (!results[results.length - 1].success) return printSummary(results)
+
+  // ── 步骤 5: 构建 Preload ──
   step++
   printStepStart(step, totalSteps, '构建 Preload (esbuild)')
   results.push(
@@ -206,7 +226,7 @@ function main(): void {
   printStepResult(results[results.length - 1])
   if (!results[results.length - 1].success) return printSummary(results)
 
-  // ── 步骤 4: 构建渲染进程 ──
+  // ── 步骤 6: 构建渲染进程 ──
   step++
   printStepStart(step, totalSteps, '构建渲染进程 (Vite)')
   results.push(
@@ -215,7 +235,7 @@ function main(): void {
   printStepResult(results[results.length - 1])
   if (!results[results.length - 1].success) return printSummary(results)
 
-  // ── 步骤 5: 编译 proma CLI 二进制 ──
+  // ── 步骤 7: 编译 proma CLI 二进制 ──
   step++
   printStepStart(step, totalSteps, '编译 proma CLI (bun --compile)')
   results.push(
@@ -224,7 +244,7 @@ function main(): void {
   printStepResult(results[results.length - 1])
   if (!results[results.length - 1].success) return printSummary(results)
 
-  // ── 步骤 6: 编译 macOS 原生 helpers ──
+  // ── 步骤 8: 编译 macOS 原生 helpers ──
   step++
   printStepStart(step, totalSteps, '编译 macOS 原生 Helpers')
   results.push(
@@ -233,7 +253,29 @@ function main(): void {
   printStepResult(results[results.length - 1])
   if (!results[results.length - 1].success) return printSummary(results)
 
-  // ── 步骤 7: 复制资源文件 ──
+  // ── 步骤 9: 同步主进程运行时依赖 ──
+  // Bun workspace 把依赖 hoist 到仓库根，external 包的依赖闭包必须复制进
+  // apps/electron/node_modules，否则打包后的 App 在运行时解析不到模块。
+  step++
+  printStepStart(step, totalSteps, '同步运行时依赖')
+  results.push(
+    runStep('同步运行时依赖', 'bun', ['run', 'sync:runtime-deps'], { verbose: opts.verbose })
+  )
+  printStepResult(results[results.length - 1])
+  if (!results[results.length - 1].success) return printSummary(results)
+
+  // ── 步骤 10: 重新编译 node-pty ──
+  // node-pty 的 .node 必须针对打包的 Electron ABI 编译，仓库自带 prebuild 里没有
+  // darwin-arm64，不重编会让集成终端无法启动。
+  step++
+  printStepStart(step, totalSteps, '重新编译 node-pty')
+  results.push(
+    runStep('重新编译 node-pty', 'bun', ['run', 'rebuild:node-pty'], { verbose: opts.verbose })
+  )
+  printStepResult(results[results.length - 1])
+  if (!results[results.length - 1].success) return printSummary(results)
+
+  // ── 步骤 11: 复制资源文件 ──
   step++
   printStepStart(step, totalSteps, '复制资源文件')
   results.push(
@@ -241,7 +283,7 @@ function main(): void {
   )
   printStepResult(results[results.length - 1])
 
-  // ── 步骤 8: electron-builder 打包 ──
+  // ── 步骤 12: electron-builder 打包 ──
   step++
   printStepStart(step, totalSteps, 'Electron Builder 打包')
 
