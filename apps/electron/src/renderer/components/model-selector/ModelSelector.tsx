@@ -7,7 +7,8 @@
  * - 选中项使用柔和底色与右侧勾选标记
  * - 触发按钮：模型 logo + 模型名 + 推理深度 + Chevron
  * - 推理深度（旧的「思考深度」按钮）并入本选择器：root 视图顶部一行入口，
- *   悬停或点击后进入 effort 子视图，用单选组切换档位；该档位只作用于当前会话。
+ *   悬停时在旁侧弹出档位浮层（右侧优先，空间不足翻左或向下），点击则进入
+ *   整块 effort 子视图，供键盘与触控路径使用；该档位只作用于当前会话。
  */
 
 import * as React from 'react'
@@ -15,6 +16,7 @@ import { useAtom, useAtomValue, useSetAtom } from 'jotai'
 import { ArrowLeft, Check, ChevronDown, ChevronRight, Circle, Cpu, Search, Zap } from 'lucide-react'
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
@@ -223,6 +225,44 @@ const THINKING_LEVEL_HINTS: Record<AgentThinkingLevel, string> = {
   max: '最大思考预算，最慢',
 }
 
+/** 推理深度浮层宽度（与商业版一致）。 */
+const EFFORT_FLYOUT_WIDTH = 212
+/** 浮层与入口行的间距、与窗口边缘的安全距离（与商业版一致）。 */
+const EFFORT_FLYOUT_SIDE_OFFSET = 6
+const EFFORT_FLYOUT_COLLISION_PADDING = 12
+/** 悬停展开足够慢，避免鼠标路过就弹；收起留出跨过间隙进入浮层的时间。 */
+const EFFORT_FLYOUT_OPEN_DELAY_MS = 260
+const EFFORT_FLYOUT_CLOSE_DELAY_MS = 140
+
+/** 推理深度浮层的展开方向。 */
+export type EffortFlyoutSide = 'right' | 'left' | 'bottom'
+
+/**
+ * 决定浮层开在入口行的哪一侧：右侧优先，空间不足翻到左侧，两侧都不够时向下。
+ *
+ * 入口行位于模型列表顶部、浮层比列表窄，因此绝大多数情况都是右侧；
+ * 窗口被压窄时不能再往右伸，否则会遮住会话正文。
+ */
+export function resolveEffortFlyoutSide({
+  anchor,
+  viewportWidth,
+  flyoutWidth,
+  gap,
+  padding,
+}: {
+  anchor: { left: number; right: number } | null
+  viewportWidth: number
+  flyoutWidth: number
+  gap: number
+  padding: number
+}): EffortFlyoutSide {
+  if (!anchor) return 'right'
+  const needed = flyoutWidth + gap
+  if (viewportWidth - anchor.right - padding >= needed) return 'right'
+  if (anchor.left - padding >= needed) return 'left'
+  return 'bottom'
+}
+
 /** 推理深度单选组的一项。 */
 interface ThinkingLevelOption {
   level: AgentThinkingLevel
@@ -302,14 +342,15 @@ export function ModelSelector({
 
   const selectedModel = externalSelectedModel
 
-  // 推理深度子视图：root 为模型列表，effort 为档位单选组。
+  // 推理深度子视图：root 为模型列表，effort 为点击入口行后进入的档位单选组。
   const [view, setView] = React.useState<'root' | 'effort'>('root')
   const [effortHighlight, setEffortHighlight] = React.useState(-1)
   const effortItemRefs = React.useRef<HTMLButtonElement[]>([])
-  // 悬停进入档位子视图时不抢焦点：鼠标只是路过入口行，焦点应留在搜索框。
-  const effortFocusOnEnterRef = React.useRef(true)
-  // 从档位子视图返回时指针仍停在入口行上方，先等它离开再允许悬停展开，避免来回弹跳。
-  const suppressEffortHoverRef = React.useRef(false)
+  // 悬停入口行时在旁侧弹出的档位浮层；与点击进入的子视图互不替代。
+  const [effortFlyoutOpen, setEffortFlyoutOpen] = React.useState(false)
+  const [effortFlyoutSide, setEffortFlyoutSide] = React.useState<EffortFlyoutSide>('right')
+  const effortTriggerRef = React.useRef<HTMLButtonElement>(null)
+  const effortFlyoutTimerRef = React.useRef<number | null>(null)
   const effortOptions = React.useMemo(
     () => (thinking ? buildThinkingLevelOptions(thinking.levels, thinking.level, thinking.defaultLevel) : []),
     [thinking],
@@ -325,18 +366,31 @@ export function ModelSelector({
     }
   }, [open, setChannels])
 
-  // 关闭面板时回到 root 视图，避免下次打开残留上次的档位子视图。
+  // 关闭面板时回到 root 视图并收起浮层，避免下次打开残留上次的展开状态。
   React.useEffect(() => {
     if (open) return
     setView('root')
     setEffortHighlight(-1)
+    setEffortFlyoutOpen(false)
+    if (effortFlyoutTimerRef.current !== null) {
+      window.clearTimeout(effortFlyoutTimerRef.current)
+      effortFlyoutTimerRef.current = null
+    }
   }, [open])
+
+  // 卸载时清掉悬停计时，避免定时器在组件消失后改状态。
+  React.useEffect(() => () => {
+    if (effortFlyoutTimerRef.current !== null) {
+      window.clearTimeout(effortFlyoutTimerRef.current)
+      effortFlyoutTimerRef.current = null
+    }
+  }, [])
 
   // 进入 effort 子视图时把焦点落到当前档位，方便直接上下键调整。
   React.useEffect(() => {
     if (view !== 'effort') return
     const index = Math.max(0, effortOptions.findIndex((option) => option.selected))
-    if (effortFocusOnEnterRef.current) effortItemRefs.current[index]?.focus()
+    effortItemRefs.current[index]?.focus()
     setEffortHighlight(index)
   }, [view, effortOptions])
 
@@ -457,7 +511,49 @@ export function ModelSelector({
   const handleEffortSelect = (level: AgentThinkingLevel): void => {
     if (!thinking || thinking.disabled) return
     if (level !== thinking.level) thinking.onChange(level)
+    setEffortFlyoutOpen(false)
     setOpen(false)
+  }
+
+  /** 清掉悬停计时，避免展开与收起互相打断。 */
+  const clearEffortFlyoutTimer = (): void => {
+    if (effortFlyoutTimerRef.current !== null) {
+      window.clearTimeout(effortFlyoutTimerRef.current)
+      effortFlyoutTimerRef.current = null
+    }
+  }
+
+  /** 悬停入口行：先根据剩余空间选方向，再延迟展开浮层。 */
+  const scheduleEffortFlyoutOpen = (): void => {
+    clearEffortFlyoutTimer()
+    const rect = effortTriggerRef.current?.getBoundingClientRect()
+    setEffortFlyoutSide(
+      resolveEffortFlyoutSide({
+        anchor: rect ? { left: rect.left, right: rect.right } : null,
+        viewportWidth: window.innerWidth,
+        flyoutWidth: EFFORT_FLYOUT_WIDTH,
+        gap: EFFORT_FLYOUT_SIDE_OFFSET,
+        padding: EFFORT_FLYOUT_COLLISION_PADDING,
+      }),
+    )
+    effortFlyoutTimerRef.current = window.setTimeout(() => {
+      effortFlyoutTimerRef.current = null
+      setEffortFlyoutOpen(true)
+    }, EFFORT_FLYOUT_OPEN_DELAY_MS)
+  }
+
+  /** 指针离开后延迟收起，给指针跨过间隙进入浮层留出时间。 */
+  const scheduleEffortFlyoutClose = (): void => {
+    clearEffortFlyoutTimer()
+    effortFlyoutTimerRef.current = window.setTimeout(() => {
+      effortFlyoutTimerRef.current = null
+      setEffortFlyoutOpen(false)
+    }, EFFORT_FLYOUT_CLOSE_DELAY_MS)
+  }
+
+  /** 指针进入浮层或入口行时取消待执行的收起。 */
+  const cancelEffortFlyoutClose = (): void => {
+    clearEffortFlyoutTimer()
   }
 
   if (channelsLoaded && modelOptions.length === 0) {
@@ -523,6 +619,19 @@ export function ModelSelector({
         collisionPadding={12}
         className="w-[min(480px,calc(100vw-24px))] p-0"
         aria-label="选择模型"
+        onPointerDownOutside={(event) => {
+          // 档位浮层是独立 portal 的第二层，点它不应把整个选择器一起关掉。
+          const target = event.detail.originalEvent.target
+          if (target instanceof Element && target.closest('[data-thinking-level-flyout]')) {
+            event.preventDefault()
+          }
+        }}
+        onFocusOutside={(event) => {
+          const target = event.target
+          if (target instanceof Element && target.closest('[data-thinking-level-flyout]')) {
+            event.preventDefault()
+          }
+        }}
       >
         {view === 'effort' && showEffort ? (
           // 推理深度子视图：顶部返回按钮 + 右上「仅作用于当前会话」说明，下方为档位单选组。
@@ -531,7 +640,6 @@ export function ModelSelector({
               <button
                 type="button"
                 onClick={() => {
-                  suppressEffortHoverRef.current = true
                   setView('root')
                 }}
                 className="flex items-center gap-0.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus-visible:bg-accent focus-visible:text-foreground"
@@ -591,35 +699,99 @@ export function ModelSelector({
           </div>
         ) : (
           <>
-            {/* 推理深度入口：悬停即展开档位子视图，点击保留给键盘与触控 */}
+            {/* 推理深度入口：悬停弹出旁侧档位浮层，点击进入整块子视图（键盘与触控路径） */}
             {showEffort ? (
               <>
-                <button
-                  type="button"
-                  aria-haspopup="menu"
-                  onMouseEnter={() => {
-                    if (suppressEffortHoverRef.current) return
-                    effortFocusOnEnterRef.current = false
-                    setView('effort')
+                <Popover
+                  open={effortFlyoutOpen}
+                  onOpenChange={(nextOpen) => {
+                    if (!nextOpen) setEffortFlyoutOpen(false)
                   }}
-                  onMouseLeave={() => {
-                    suppressEffortHoverRef.current = false
-                  }}
-                  onClick={() => {
-                    effortFocusOnEnterRef.current = true
-                    setView('effort')
-                  }}
-                  className={cn(
-                    'mx-1 mt-1 flex w-[calc(100%-0.5rem)] items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors',
-                    'hover:bg-accent/60 focus:outline-none focus-visible:bg-accent/70',
-                  )}
                 >
-                  <span className="min-w-0 flex-1 truncate text-sm text-foreground/80">推理深度</span>
-                  <span className="flex shrink-0 items-center gap-0.5 whitespace-nowrap text-xs text-muted-foreground">
-                    {effortLabel ?? '未设置'}
-                    <ChevronRight className="size-3.5 shrink-0" aria-hidden="true" />
-                  </span>
-                </button>
+                  <PopoverAnchor asChild>
+                    <button
+                      ref={effortTriggerRef}
+                      type="button"
+                      aria-haspopup="menu"
+                      onPointerEnter={scheduleEffortFlyoutOpen}
+                      onPointerLeave={scheduleEffortFlyoutClose}
+                      onClick={() => {
+                        setEffortFlyoutOpen(false)
+                        setView('effort')
+                      }}
+                      className={cn(
+                        'mx-1 mt-1 flex w-[calc(100%-0.5rem)] items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors',
+                        'hover:bg-accent/60 focus:outline-none focus-visible:bg-accent/70',
+                        effortFlyoutOpen && 'bg-accent/60',
+                      )}
+                    >
+                      <span className="min-w-0 flex-1 truncate text-sm text-foreground/80">推理深度</span>
+                      <span className="flex shrink-0 items-center gap-0.5 whitespace-nowrap text-xs text-muted-foreground">
+                        {effortLabel ?? '未设置'}
+                        <ChevronRight className="size-3.5 shrink-0" aria-hidden="true" />
+                      </span>
+                    </button>
+                  </PopoverAnchor>
+                  {/* 档位浮层：与商业版同尺寸与间距，悬停期间保持打开，选完关闭面板。 */}
+                  <PopoverContent
+                    side={effortFlyoutSide}
+                    align="start"
+                    sideOffset={EFFORT_FLYOUT_SIDE_OFFSET}
+                    collisionPadding={EFFORT_FLYOUT_COLLISION_PADDING}
+                    className="w-[212px] overflow-hidden rounded-xl border border-border/60 bg-popover p-0 shadow-2xl shadow-black/40"
+                    onOpenAutoFocus={(event) => event.preventDefault()}
+                    onCloseAutoFocus={(event) => event.preventDefault()}
+                    onPointerEnter={cancelEffortFlyoutClose}
+                    onPointerLeave={scheduleEffortFlyoutClose}
+                  >
+                    <div
+                      data-thinking-level-flyout=""
+                      role="radiogroup"
+                      aria-label="推理深度"
+                      className="flex flex-col p-1"
+                    >
+                      {effortOptions.map((option) => (
+                        <button
+                          key={option.level}
+                          type="button"
+                          role="radio"
+                          aria-checked={option.selected}
+                          disabled={thinking?.disabled === true}
+                          onClick={() => handleEffortSelect(option.level)}
+                          className={cn(
+                            'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors',
+                            'hover:bg-accent/60 focus:outline-none focus-visible:bg-accent/70 disabled:opacity-50',
+                            option.selected && 'bg-accent',
+                          )}
+                        >
+                          <span className="min-w-0 flex-1">
+                            <span
+                              className={cn(
+                                'block truncate text-[13px] leading-5',
+                                option.selected ? 'font-medium text-foreground' : 'text-foreground/80',
+                              )}
+                            >
+                              {option.label}
+                            </span>
+                            {option.hint ? (
+                              <span className="block truncate text-[11px] leading-4 text-muted-foreground">
+                                {option.hint}
+                              </span>
+                            ) : null}
+                          </span>
+                          <span
+                            className="flex size-4 shrink-0 items-center justify-center"
+                            aria-hidden="true"
+                          >
+                            {option.selected ? (
+                              <Check className="size-3.5 text-primary" strokeWidth={2.5} />
+                            ) : null}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </PopoverContent>
+                </Popover>
                 <div className="mx-3 border-b border-border/60" />
               </>
             ) : null}
