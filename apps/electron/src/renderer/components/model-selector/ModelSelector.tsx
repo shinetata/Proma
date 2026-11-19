@@ -7,7 +7,7 @@
  * - 选中项使用柔和底色与右侧勾选标记
  * - 触发按钮：模型 logo + 模型名 + 推理深度 + Chevron
  * - 推理深度（旧的「思考深度」按钮）并入本选择器：root 视图顶部一行入口，
- *   点开后进入 effort 子视图，用单选组切换档位；该档位只作用于当前会话。
+ *   悬停或点击后进入 effort 子视图，用单选组切换档位；该档位只作用于当前会话。
  */
 
 import * as React from 'react'
@@ -306,6 +306,10 @@ export function ModelSelector({
   const [view, setView] = React.useState<'root' | 'effort'>('root')
   const [effortHighlight, setEffortHighlight] = React.useState(-1)
   const effortItemRefs = React.useRef<HTMLButtonElement[]>([])
+  // 悬停进入档位子视图时不抢焦点：鼠标只是路过入口行，焦点应留在搜索框。
+  const effortFocusOnEnterRef = React.useRef(true)
+  // 从档位子视图返回时指针仍停在入口行上方，先等它离开再允许悬停展开，避免来回弹跳。
+  const suppressEffortHoverRef = React.useRef(false)
   const effortOptions = React.useMemo(
     () => (thinking ? buildThinkingLevelOptions(thinking.levels, thinking.level, thinking.defaultLevel) : []),
     [thinking],
@@ -332,7 +336,7 @@ export function ModelSelector({
   React.useEffect(() => {
     if (view !== 'effort') return
     const index = Math.max(0, effortOptions.findIndex((option) => option.selected))
-    effortItemRefs.current[index]?.focus()
+    if (effortFocusOnEnterRef.current) effortItemRefs.current[index]?.focus()
     setEffortHighlight(index)
   }, [view, effortOptions])
 
@@ -526,7 +530,10 @@ export function ModelSelector({
             <div className="flex items-center gap-1 border-b border-border/60 px-2 py-1.5">
               <button
                 type="button"
-                onClick={() => setView('root')}
+                onClick={() => {
+                  suppressEffortHoverRef.current = true
+                  setView('root')
+                }}
                 className="flex items-center gap-0.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus-visible:bg-accent focus-visible:text-foreground"
               >
                 <ArrowLeft className="size-3.5" aria-hidden="true" />
@@ -584,13 +591,24 @@ export function ModelSelector({
           </div>
         ) : (
           <>
-            {/* 推理深度入口：点击进入档位子视图 */}
+            {/* 推理深度入口：悬停即展开档位子视图，点击保留给键盘与触控 */}
             {showEffort ? (
               <>
                 <button
                   type="button"
                   aria-haspopup="menu"
-                  onClick={() => setView('effort')}
+                  onMouseEnter={() => {
+                    if (suppressEffortHoverRef.current) return
+                    effortFocusOnEnterRef.current = false
+                    setView('effort')
+                  }}
+                  onMouseLeave={() => {
+                    suppressEffortHoverRef.current = false
+                  }}
+                  onClick={() => {
+                    effortFocusOnEnterRef.current = true
+                    setView('effort')
+                  }}
                   className={cn(
                     'mx-1 mt-1 flex w-[calc(100%-0.5rem)] items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors',
                     'hover:bg-accent/60 focus:outline-none focus-visible:bg-accent/70',
