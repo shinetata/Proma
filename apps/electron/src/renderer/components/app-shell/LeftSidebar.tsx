@@ -14,6 +14,7 @@ import { toast } from 'sonner'
 import { Pin, PinOff, Star, Settings, Plus, Trash2, Pencil, PanelLeft, PanelRight, ArrowRightLeft, Search, Archive, ArchiveRestore, ArrowLeft, MessageSquare, MoreHorizontal, FolderOpen, FolderClosed, FolderInput, FolderPlus, Clock, CalendarDays, ChevronRight, ChevronDown, ChevronsDownUp, ListTodo, GitBranch, Info, Bookmark, LibraryBig, Plug, House } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip'
+import { MarqueeText } from '@/components/ui/marquee-text'
 import { SearchDialog } from './SearchDialog'
 import { UserAvatar } from '@/components/common/UserAvatar'
 import { activeViewAtom, agentSkillsTabAtom } from '@/atoms/active-view'
@@ -3633,7 +3634,7 @@ const AgentSessionItem = React.memo(function AgentSessionItem({
       maxLength={100}
     />
   ) : (
-    <span
+    <MarqueeText
       className="truncate"
       onDoubleClick={(event) => {
         event.stopPropagation()
@@ -3641,7 +3642,7 @@ const AgentSessionItem = React.memo(function AgentSessionItem({
       }}
     >
       {session.title}
-    </span>
+    </MarqueeText>
   )
 
   const leadingIcons = (

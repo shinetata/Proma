@@ -3288,6 +3288,36 @@ body {
   outline: 2px solid hsl(var(--ring));
   outline-offset: -2px;
 }
+
+/* 被截断文本的悬停横向滚动（侧栏会话标题）：未溢出时与 truncate 完全一致。 */
+.marquee-text {
+  display: block;
+  min-width: 0;
+}
+.marquee-text-content {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  transition: transform 0.16s ease;
+}
+.marquee-text.marquee-text-active {
+  text-overflow: clip;
+}
+.marquee-text.marquee-text-active .marquee-text-content {
+  max-width: none;
+  text-overflow: clip;
+  transform: translate(var(--marquee-shift, 0px));
+  transition: transform var(--marquee-duration, 3s) linear var(--marquee-delay, 0.32s);
+}
+@media (prefers-reduced-motion: reduce) {
+  .marquee-text.marquee-text-active .marquee-text-content {
+    transform: none;
+    transition: none;
+  }
+}
 @media (max-width:1366px), (max-height:900px) {
   :root {
     --sidebar-row-padding: 6px;
