@@ -77,8 +77,9 @@ const ONE_MILLION_CONTEXT_RULES = {
   minimax: ['minimax-m3'],
   // Kimi
   kimi: ['k3'],
-  // 通义千问
+  // 通义千问（qwen4 官方 1M，2026-11-16 发布；qwen4-max 思考+回答合计 262144）
   qwen: [
+    'qwen4',
     'qwen3.8',
     'qwen3.7',
     'qwen3.6-plus',

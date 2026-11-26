@@ -178,6 +178,88 @@ describe('非 Gemini 4 模型不受影响', () => {
   })
 })
 
+const QWEN4_MAX_THINKING_LEVEL_MAP = {
+  minimal: 'low',
+  low: 'low',
+  medium: 'high',
+  high: 'high',
+  xhigh: 'xhigh',
+  max: 'xhigh',
+}
+
+describe('Qwen4 Max 的 Pi 注册', () => {
+  const anthropicBaseUrl = 'https://api-int.memtensor.cn/v1/messages'
+
+  test('Given anthropic-compatible 渠道 When 注册 Then 1M / 262144、adaptive 档位与原生视觉', async () => {
+    const model = await buildTestModel('anthropic-compatible', 'qwen4-max', anthropicBaseUrl)
+    expect(model.api).toBe('anthropic-messages')
+    expect(model.contextWindow).toBe(1_000_000)
+    expect(model.maxTokens).toBe(262_144)
+    expect(model.reasoning).toBe(true)
+    expect(model.thinkingLevelMap).toEqual(QWEN4_MAX_THINKING_LEVEL_MAP)
+    expect((model.compat as { forceAdaptiveThinking?: boolean } | undefined)?.forceAdaptiveThinking).toBe(true)
+    expect(model.input).toEqual(['text', 'image'])
+  })
+
+  test('Given anthropic-compatible 渠道 When 解析 capability Then off/low/high/xhigh、默认 high', async () => {
+    expect(await resolvePiReasoningCapability('anthropic-compatible', 'qwen4-max')).toEqual({
+      source: 'profile',
+      levels: ['off', 'low', 'high', 'xhigh'],
+      defaultLevel: 'high',
+    })
+  })
+
+  for (const [level, effort] of [['low', 'low'], ['high', 'high'], ['xhigh', 'xhigh']] as const) {
+    test(`Given 会话档位 ${level} When 构造 Anthropic 请求 Then 发送 adaptive + output_config.effort=${effort}`, async () => {
+      const model = await buildTestModel('anthropic-compatible', 'qwen4-max', anthropicBaseUrl)
+      const payload = await capturePayload(model, level)
+      expect(payload.model).toBe('qwen4-max')
+      expect(payload.thinking).toEqual({ type: 'adaptive', display: 'summarized' })
+      expect(payload.output_config).toEqual({ effort })
+      expect(payload.max_tokens).toBe(262_144)
+      // adaptive 路径不再下发 budget，避免网关的 max_tokens 必须大于 thinking_budget 约束。
+      expect(JSON.stringify(payload.thinking)).not.toContain('budget_tokens')
+    })
+  }
+
+  test('Given 关闭思考 When 构造 Anthropic 请求 Then 只发 thinking disabled', async () => {
+    const model = await buildTestModel('anthropic-compatible', 'qwen4-max', anthropicBaseUrl)
+    const payload = await capturePayload(model, 'off')
+    expect(payload.thinking).toEqual({ type: 'disabled' })
+    expect(payload).not.toHaveProperty('output_config')
+  })
+
+  test('Given qwen 渠道（OpenAI 兼容）When 构造请求 Then 发送 reasoning_effort 且 off 映射 none', async () => {
+    const model = await buildTestModel('qwen', 'qwen4-max', 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+    expect(model.api).toBe('openai-completions')
+    expect(model.contextWindow).toBe(1_000_000)
+    expect(model.maxTokens).toBe(262_144)
+
+    const xhigh = await capturePayload(model, 'xhigh')
+    expect(xhigh.reasoning_effort).toBe('xhigh')
+
+    const off = await capturePayload(model, 'off')
+    expect(off.reasoning_effort).toBe('none')
+  })
+
+  test('Given qwen-token-plan 渠道 When 解析 capability Then 不展示档位', async () => {
+    expect(await resolvePiReasoningCapability('qwen-token-plan', 'qwen4-max')).toBeUndefined()
+  })
+
+  test('Given qwen-token-plan 渠道 When 构造请求 Then 不发送 adaptive / output_config', async () => {
+    const model = await buildTestModel(
+      'qwen-token-plan',
+      'qwen4-max',
+      'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic/v1/messages',
+    )
+    expect(model.thinkingLevelMap).toBeUndefined()
+    expect((model.compat as { forceAdaptiveThinking?: boolean } | undefined)?.forceAdaptiveThinking).toBeUndefined()
+    const payload = await capturePayload(model, 'high')
+    expect(payload).not.toHaveProperty('output_config')
+    expect((payload.thinking as Record<string, unknown> | undefined)?.type).not.toBe('adaptive')
+  })
+})
+
 describe('GPT-6.2 Sol / Astra 的 Pi 注册', () => {
   const memtensorOpenAiBaseUrl = 'https://api-int.memtensor.cn/v1'
   const GPT_62_THINKING_LEVEL_MAP = { off: 'low', minimal: 'low', xhigh: 'xhigh', max: 'max' }

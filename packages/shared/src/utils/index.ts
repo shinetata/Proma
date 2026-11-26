@@ -45,6 +45,16 @@ export {
   type GeminiThinkingLevel,
 } from './gemini-model-capabilities'
 export {
+  getQwenModelCapability,
+  getQwenModelDisplayName,
+  getQwenModelLeafId,
+  getQwenModelPresets,
+  isQwenLatestModel,
+  normalizeQwenModelId,
+  type QwenModelCapability,
+  type QwenModelPreset,
+} from './qwen-model-capabilities'
+export {
   PI_AUTO_COMPACTION_THRESHOLD_RATIO,
   calculatePiAutoCompactionReserveTokens,
   calculatePiAutoCompactionThresholdTokens,

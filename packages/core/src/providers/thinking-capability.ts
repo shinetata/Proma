@@ -67,6 +67,7 @@ export function detectThinkingCapability(
   const profile = resolveReasoningProfile({
     modelId,
     transport: 'anthropic-messages',
+    provider: providerType,
   })
   const encoding = profile?.encodings['anthropic-messages']
   if (encoding?.kind === 'adaptive-effort') {

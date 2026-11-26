@@ -1,6 +1,20 @@
 import { isGpt62ReasoningModel, isGpt6AstraFamily, isGpt6LunaFamily, isGpt6SolFamily } from '../utils/model-family'
+import { getQwenModelLeafId } from '../utils/qwen-model-capabilities'
 import type { ProviderType } from './channel'
 import type { AgentThinkingLevel } from './agent'
+
+export interface ResolveReasoningProfileInput {
+  modelId: string | undefined
+  transport: ReasoningTransport
+  /**
+   * 渠道供应商类型（可选）。
+   *
+   * 少数渠道在同一 transport 上的思考参数支持不同：Token Plan 端点不接受 thinking 字段，
+   * 而 qwen4-max 的 Anthropic 编码依赖 `thinking: adaptive`。传入 provider 才能跳过这些渠道；
+   * 不传时按 transport 通用行为处理。
+   */
+  provider?: ProviderType
+}
 
 /** Proma 可识别的 reasoning 请求协议族。 */
 export type ReasoningTransport =
@@ -53,7 +67,7 @@ export interface ReasoningEncoding {
 }
 
 export interface ReasoningProfile {
-  id: 'deepseek-v4-flash' | 'deepseek-flash' | 'deepseek-v4-pro' | 'deepseek-v4.1-flash' | 'deepseek-v4.1-pro' | 'kimi-k3' | 'glm-5.2' | 'glm-5.3' | 'openai-reasoning-standard' | 'openai-reasoning-max' | 'openai-reasoning-astra' | 'openai-reasoning-6.2' | 'openai-reasoning-terra' | 'openai-reasoning-sol-luna' | 'gemini-4-argon' | 'gemini-4-carbon'
+  id: 'deepseek-v4-flash' | 'deepseek-flash' | 'deepseek-v4-pro' | 'deepseek-v4.1-flash' | 'deepseek-v4.1-pro' | 'kimi-k3' | 'glm-5.2' | 'glm-5.3' | 'qwen4-max' | 'openai-reasoning-standard' | 'openai-reasoning-max' | 'openai-reasoning-astra' | 'openai-reasoning-6.2' | 'openai-reasoning-terra' | 'openai-reasoning-sol-luna' | 'gemini-4-argon' | 'gemini-4-carbon'
   levels: readonly AgentThinkingLevel[]
   defaultLevel: AgentThinkingLevel
   normalize(level: AgentThinkingLevel | undefined): AgentThinkingLevel
@@ -102,6 +116,47 @@ const GLM_53_EFFORT_MAP: ReasoningEffortMap = {
 }
 const OPENAI_STANDARD_LEVELS = ['off', 'low', 'medium', 'high', 'xhigh'] as const satisfies readonly AgentThinkingLevel[]
 const OPENAI_MAX_LEVELS = [...OPENAI_STANDARD_LEVELS, 'max'] as const satisfies readonly AgentThinkingLevel[]
+
+/** qwen4-max 官方档位：low / high / xhigh（medium 归 high，max 归 xhigh）。 */
+const QWEN4_MAX_LEVELS = ['off', 'low', 'high', 'xhigh'] as const satisfies readonly AgentThinkingLevel[]
+
+function normalizeQwen4MaxLevel(level: AgentThinkingLevel | undefined): AgentThinkingLevel {
+  switch (level) {
+    case 'off':
+      return 'off'
+    case 'minimal':
+    case 'low':
+      return 'low'
+    case 'medium':
+    case 'high':
+      return 'high'
+    case 'xhigh':
+    case 'max':
+      return 'xhigh'
+    default:
+      return 'high'
+  }
+}
+
+// qwen4-max 默认开启思考，OpenAI 兼容协议用 `reasoning_effort`，关闭必须显式发 `none`，
+// 否则网关会按默认 high 继续思考。
+const QWEN4_MAX_OPENAI_EFFORT_MAP: ReasoningEffortMap = {
+  off: 'none',
+  minimal: 'low',
+  medium: 'high',
+  max: 'xhigh',
+}
+
+// Anthropic 协议走 adaptive thinking + `output_config.effort`：官方只接受 low / high / xhigh。
+// 关闭思考由 Pi 的 `thinking: { type: 'disabled' }` 承担（实测网关 200），因此这里不映射 off。
+const QWEN4_MAX_ANTHROPIC_EFFORT_MAP: ReasoningEffortMap = {
+  minimal: 'low',
+  low: 'low',
+  medium: 'high',
+  high: 'high',
+  xhigh: 'xhigh',
+  max: 'xhigh',
+}
 
 // DeepSeek Anthropic compatibility only honors output_config.effort. The official
 // V4 Flash and Pro mappings differ at low and xhigh; off is handled by emitting
@@ -344,6 +399,20 @@ const GLM_52_PROFILE: ReasoningProfile = {
   },
 }
 
+const QWEN4_MAX_PROFILE: ReasoningProfile = {
+  id: 'qwen4-max',
+  levels: QWEN4_MAX_LEVELS,
+  defaultLevel: 'high',
+  normalize: normalizeQwen4MaxLevel,
+  encodings: {
+    'openai-completions': { kind: 'openai-reasoning-effort', effortMap: QWEN4_MAX_OPENAI_EFFORT_MAP },
+    'anthropic-messages': { kind: 'adaptive-effort', effortMap: QWEN4_MAX_ANTHROPIC_EFFORT_MAP },
+  },
+}
+
+/** 已知不接受 thinking 字段的 Anthropic 协议端点：这些渠道上不启用 qwen4-max 的思考编码。 */
+const ANTHROPIC_THINKING_UNSUPPORTED_PROVIDERS: readonly ProviderType[] = ['qwen-token-plan']
+
 const OPENAI_STANDARD_PROFILE: ReasoningProfile = {
   id: 'openai-reasoning-standard',
   levels: OPENAI_STANDARD_LEVELS,
@@ -471,6 +540,7 @@ export const REASONING_PROFILES: readonly ReasoningProfile[] = [
   OPENAI_SOL_LUNA_PROFILE,
   GEMINI_4_ARGON_PROFILE,
   GEMINI_4_CARBON_PROFILE,
+  QWEN4_MAX_PROFILE,
 ]
 
 /** 仅按模型 ID 匹配，再以实际 transport 确认该模型是否有已验证的协议 encoding。 */
@@ -485,16 +555,25 @@ export function resolveReasoningProfile(input: ResolveReasoningProfileInput): Re
     return profile.encodings[input.transport] ? profile : undefined
   }
 
+  // qwen4-max 按叶子 ID 精确分流（能力表内的其它 Qwen 型号暂不建 profile）：
+  // Anthropic 协议只在支持 thinking 的渠道启用，Token Plan 端点会拒绝 thinking 字段。
+  if (getQwenModelLeafId(modelId) === 'qwen4-max') {
+    const unsupported = input.transport === 'anthropic-messages'
+      && input.provider !== undefined
+      && ANTHROPIC_THINKING_UNSUPPORTED_PROVIDERS.includes(input.provider)
+    return !unsupported && QWEN4_MAX_PROFILE.encodings[input.transport] ? QWEN4_MAX_PROFILE : undefined
+  }
+
   const isOpenAITransport = input.transport === 'openai-completions' || input.transport === 'openai-responses'
   const isOpenAIReasoningModel = !modelId.endsWith('-chat-latest')
     && (modelId.startsWith('gpt-5') || /^(o1|o3|o4)(?:-|$)/.test(modelId))
+  // GPT-6.2 Sol / Astra 的 ID 既不在 gpt-5.x 兜底里，也不匹配 Astra/Sol/Luna 家族正则。
+  if (isGpt62ReasoningModel(modelId)) {
+    return OPENAI_62_PROFILE.encodings[input.transport] ? OPENAI_62_PROFILE : undefined
+  }
   // GPT-6.1 Terra 是 Responses 协议模型；自定义渠道走 openai-completions 时仍需独立 profile。
   if (modelId === 'gpt-6.1-terra' || modelId === 'gpt-6.1-terra-1') {
     return OPENAI_TERRA_PROFILE.encodings[input.transport] ? OPENAI_TERRA_PROFILE : undefined
-  }
-  // GPT-6.2 的 ID 既不匹配 Astra/Sol/Luna 家族正则，也不在 gpt-5.x 兜底范围内。
-  if (isGpt62ReasoningModel(modelId)) {
-    return OPENAI_62_PROFILE.encodings[input.transport] ? OPENAI_62_PROFILE : undefined
   }
   if (isGpt6AstraFamily(modelId)) {
     return OPENAI_ASTRA_PROFILE.encodings[input.transport] ? OPENAI_ASTRA_PROFILE : undefined

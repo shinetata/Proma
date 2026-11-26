@@ -477,6 +477,7 @@ export class AnthropicAdapter implements ProviderAdapter {
       const profile = resolveReasoningProfile({
         modelId: input.modelId,
         transport: 'anthropic-messages',
+        provider: this.providerType,
       })
       const encoding = profile?.encodings['anthropic-messages']
       const level = normalizeReasoningLevel(profile, input.thinkingLevel)

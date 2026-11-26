@@ -6,6 +6,7 @@ import {
   inferReasoningTransport,
   isReasoningControlUnsupported,
   normalizeReasoningCapabilityLevel,
+  normalizeReasoningLevel,
   resolveReasoningCapability,
   resolveReasoningProfile,
 } from './reasoning-profile'
@@ -268,5 +269,90 @@ describe('Gemini 4 Argon / Carbon reasoning profile', () => {
       })
       expect(inferContextWindow(modelId)).toBe(1_048_576)
     }
+  })
+})
+
+describe('Qwen4 Max reasoning profile', () => {
+  test('Given qwen4-max When openai-completions Then 命中 openai-reasoning-effort 并显式映射 off', () => {
+    const profile = resolveReasoningProfile({ modelId: 'qwen4-max', transport: 'openai-completions', provider: 'qwen' })
+    expect(profile?.id).toBe('qwen4-max')
+    expect(profile?.levels).toEqual(['off', 'low', 'high', 'xhigh'])
+    expect(profile?.defaultLevel).toBe('high')
+    expect(profile?.encodings['openai-completions']).toEqual({
+      kind: 'openai-reasoning-effort',
+      effortMap: { off: 'none', minimal: 'low', medium: 'high', max: 'xhigh' },
+    })
+  })
+
+  test('Given qwen4-max When anthropic-messages Then 命中 adaptive-effort 且只映射 low/high/xhigh', () => {
+    const profile = resolveReasoningProfile({
+      modelId: 'qwen4-max',
+      transport: 'anthropic-messages',
+      provider: 'anthropic-compatible',
+    })
+    expect(profile?.id).toBe('qwen4-max')
+    expect(profile?.encodings['anthropic-messages']).toEqual({
+      kind: 'adaptive-effort',
+      effortMap: {
+        minimal: 'low',
+        low: 'low',
+        medium: 'high',
+        high: 'high',
+        xhigh: 'xhigh',
+        max: 'xhigh',
+      },
+    })
+  })
+
+  test('Given Token Plan 端点 When anthropic-messages Then 不启用思考编码（该端点拒绝 thinking 字段）', () => {
+    expect(
+      resolveReasoningProfile({ modelId: 'qwen4-max', transport: 'anthropic-messages', provider: 'qwen-token-plan' }),
+    ).toBeUndefined()
+    // 同一 ID 走 OpenAI 兼容协议时不受影响。
+    expect(
+      resolveReasoningProfile({ modelId: 'qwen4-max', transport: 'openai-completions', provider: 'qwen-token-plan' })?.id,
+    ).toBe('qwen4-max')
+  })
+
+  test('Given 未提供 provider When anthropic-messages Then 按 transport 通用行为返回 profile', () => {
+    expect(resolveReasoningProfile({ modelId: 'qwen4-max', transport: 'anthropic-messages' })?.id).toBe('qwen4-max')
+  })
+
+  test('Given 聚合网关前缀与大写 When 解析 Then 命中叶子 ID', () => {
+    expect(
+      resolveReasoningProfile({ modelId: 'qwen/qwen4-max', transport: 'openai-completions' })?.id,
+    ).toBe('qwen4-max')
+    expect(
+      resolveReasoningProfile({ modelId: ' QWEN4-MAX[1m] ', transport: 'openai-completions' })?.id,
+    ).toBe('qwen4-max')
+  })
+
+  test('Given 其它 Qwen 型号 When 解析 Then 不误伤', () => {
+    for (const modelId of ['qwen4-max-preview', 'qwen3.8-max', 'qwen3.8-flash', 'qwen4', 'qwen4-maxx']) {
+      expect(resolveReasoningProfile({ modelId, transport: 'openai-completions' })).toBeUndefined()
+    }
+  })
+
+  test('Given 任意档位 When normalize Then 收敛为 off/low/high/xhigh', () => {
+    const profile = resolveReasoningProfile({ modelId: 'qwen4-max', transport: 'openai-completions' })!
+    expect(normalizeReasoningLevel(profile, 'minimal')).toBe('low')
+    expect(normalizeReasoningLevel(profile, 'medium')).toBe('high')
+    expect(normalizeReasoningLevel(profile, 'max')).toBe('xhigh')
+    expect(normalizeReasoningLevel(profile, 'off')).toBe('off')
+    expect(normalizeReasoningLevel(profile, undefined)).toBe('high')
+  })
+
+  test('Given qwen4-max When 解析 capability Then 展示 off/low/high/xhigh、默认 high', () => {
+    const profile = resolveReasoningProfile({ modelId: 'qwen4-max', transport: 'openai-completions' })
+    expect(resolveReasoningCapability({ profile })).toEqual({
+      source: 'profile',
+      levels: ['off', 'low', 'high', 'xhigh'],
+      defaultLevel: 'high',
+    })
+  })
+
+  test('Given qwen4-max When 推断上下文窗口 Then 1M', () => {
+    expect(inferContextWindow('qwen4-max')).toBe(1_000_000)
+    expect(inferContextWindow('QWEN4-MAX')).toBe(1_000_000)
   })
 })

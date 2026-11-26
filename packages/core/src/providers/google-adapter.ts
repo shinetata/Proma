@@ -249,10 +249,13 @@ export class GoogleAdapter implements ProviderAdapter {
       appendContinuationMessages(contents, input.continuationMessages)
     }
 
+    // 密钥走 `x-goog-api-key` 请求头：官方端点两种方式都接受，而 Proma Cloud 这类
+    // 只认请求头的网关会拒绝 `?key=` 查询参数（401 Invalid API key）。
     return {
-      url: `${url}/v1beta/models/${input.modelId}:streamGenerateContent?alt=sse&key=${input.apiKey}`,
+      url: `${url}/v1beta/models/${input.modelId}:streamGenerateContent?alt=sse`,
       headers: {
         'content-type': 'application/json',
+        'x-goog-api-key': input.apiKey,
       },
       body: JSON.stringify(body),
     }
@@ -309,9 +312,10 @@ export class GoogleAdapter implements ProviderAdapter {
     const url = normalizeBaseUrl(input.baseUrl)
 
     return {
-      url: `${url}/v1beta/models/${input.modelId}:generateContent?key=${input.apiKey}`,
+      url: `${url}/v1beta/models/${input.modelId}:generateContent`,
       headers: {
         'content-type': 'application/json',
+        'x-goog-api-key': input.apiKey,
       },
       body: JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: input.prompt }] }],

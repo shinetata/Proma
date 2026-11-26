@@ -1532,6 +1532,7 @@ export class AgentOrchestrator {
           && resolveReasoningProfile({
             modelId: selectedModelId,
             transport: inferReasoningTransport(channel.provider),
+            provider: channel.provider,
           })?.id.startsWith('openai-reasoning-') && {
             openAIThinkingLevel: piThinkingLevel!,
           }),

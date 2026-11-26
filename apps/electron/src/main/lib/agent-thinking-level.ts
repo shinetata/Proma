@@ -14,6 +14,7 @@ export function resolvePiThinkingLevel(
   const reasoningProfile = resolveReasoningProfile({
     modelId,
     transport: inferReasoningTransport(provider),
+    provider,
   })
   if (reasoningProfile) {
     const persistedLevel = sessionMeta?.reasoningLevel ?? sessionMeta?.openAIThinkingLevel

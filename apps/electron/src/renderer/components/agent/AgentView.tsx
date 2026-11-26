@@ -728,6 +728,7 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
     ? resolveReasoningProfile({
       modelId: agentModelId ?? undefined,
       transport: inferReasoningTransport(agentChannelProvider),
+      provider: agentChannelProvider,
     })
     : undefined
   const reasoningCapabilityKey = `${agentChannelId ?? ''}:${agentModelId ?? ''}`

@@ -29,6 +29,7 @@ import type {
 } from '@proma/shared'
 import {
   extractZhipuCodingTeamApiToken,
+  getQwenModelPresets,
   parseZhipuTeamCredentials,
   PROVIDER_DEFAULT_URLS,
   parseCodexCredentials,
@@ -93,12 +94,8 @@ const XIAOMI_PRESET_MODELS: ChannelModel[] = [
   // 官方限流为定制服务，默认不勾选，用户按需启用。
   { id: 'mimo-v2.6-pro-ultraspeed', name: 'MiMo V2.6 Pro UltraSpeed', enabled: false },
 ]
-const QWEN_TOKEN_PLAN_PRESET_MODELS: ChannelModel[] = [
-  { id: 'qwen3.8-max-preview', name: 'Qwen3.8 Max Preview', enabled: true },
-  { id: 'qwen3.7-max', name: 'Qwen3.7 Max', enabled: true },
-  { id: 'qwen3.7-flash', name: 'Qwen3.7 Flash', enabled: true },
-  { id: 'qwen3.6-flash', name: 'Qwen3.6 Flash', enabled: true },
-]
+// 对齐商业版：Token Plan 预设取能力表内最新一代模型（含 qwen4-max 与限时预览版）。
+const QWEN_TOKEN_PLAN_PRESET_MODELS: ChannelModel[] = getQwenModelPresets('qwen-token-plan')
 /**
  * 一次性模型候选更新。每个更新使用独立 ID，避免新增模型时重新加入用户已删除的旧候选。
  * 更新独立于 config schema version，商业版等更高版本配置也能安全收到 OSS 新模型。
@@ -1136,13 +1133,25 @@ async function testOpenAICompatible(
 }
 
 /**
+ * Google Generative AI 的鉴权请求头。
+ *
+ * 密钥放在 `?key=` 查询参数时，Proma Cloud 这类只认请求头的网关会返回
+ * 401 `Invalid API key`；官方端点两种方式都接受。因此统一用 `x-goog-api-key`
+ * 请求头（Pi 运行时的 @google/genai 也这么做），避免密钥出现在 URL 与错误详情里。
+ */
+function buildGoogleRequestHeaders(apiKey: string): Record<string, string> {
+  return { 'x-goog-api-key': apiKey }
+}
+
+/**
  * 测试 Google Generative AI API 连接
  */
 async function testGoogle(baseUrl: string, apiKey: string, proxyUrl?: string): Promise<ChannelTestResult> {
   const fetchFn = getFetchFn(proxyUrl)
 
-  const response = await fetchFn(`${resolveGoogleModelsEndpoint(baseUrl)}?key=${apiKey}`, withTimeout({
+  const response = await fetchFn(resolveGoogleModelsEndpoint(baseUrl), withTimeout({
     method: 'GET',
+    headers: buildGoogleRequestHeaders(apiKey),
   }))
 
   return normalizeHttpResponse(response)
@@ -2197,15 +2206,16 @@ async function fetchOpenAICompatibleModels(
 /**
  * 从 Google Generative AI API 拉取模型列表
  *
- * API: GET /v1beta/models?key={apiKey}
+ * API: GET /v1beta/models，密钥走 `x-goog-api-key` 请求头（见 buildGoogleRequestHeaders）。
  * 仅返回支持 generateContent 的模型（排除纯 embedding 模型）；兼容网关不带 `models/` 前缀、
  * 不声明 supportedGenerationMethods 的响应，规则见 google-model-list.ts。
  */
 async function fetchGoogleModels(baseUrl: string, apiKey: string, proxyUrl?: string): Promise<FetchModelsResult> {
   const fetchFn = getFetchFn(proxyUrl)
 
-  const response = await fetchFn(`${resolveGoogleModelsEndpoint(baseUrl)}?key=${apiKey}`, withTimeout({
+  const response = await fetchFn(resolveGoogleModelsEndpoint(baseUrl), withTimeout({
     method: 'GET',
+    headers: buildGoogleRequestHeaders(apiKey),
   }))
 
   if (!response.ok) {

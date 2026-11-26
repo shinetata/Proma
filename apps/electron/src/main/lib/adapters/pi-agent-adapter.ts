@@ -1601,12 +1601,14 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         ? resolveReasoningProfile({
           modelId: input.model,
           transport: inferReasoningTransport(input.provider),
+          provider: input.provider,
         })
         : undefined
       const deepSeekReasoningProfile = input.provider === 'deepseek'
         ? resolveReasoningProfile({
           modelId: input.model,
           transport: 'anthropic-messages',
+          provider: input.provider,
         })
         : undefined
       const projectInstructionScope = input.projectInstructionScope

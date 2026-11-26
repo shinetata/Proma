@@ -15,6 +15,7 @@ import {
   inferCodexAlignedGPT5ContextWindow,
   getGeminiModelCapability,
   getGemini4ModelLeafId,
+  getQwenModelCapability,
   isGpt6AstraFamily,
   isGpt6LunaFamily,
   isGpt6SolFamily,
@@ -108,9 +109,10 @@ function toReasoningTransport(api: Api): ReasoningTransport {
 function compilePiReasoningCapabilities(
   api: Api,
   modelId: string | undefined,
+  provider?: ProviderType,
 ): Pick<PiModelDefaults, 'compat' | 'thinkingLevelMap'> | undefined {
   const transport = toReasoningTransport(api)
-  const profile = resolveReasoningProfile({ modelId, transport })
+  const profile = resolveReasoningProfile({ modelId, transport, provider })
   const encoding = profile?.encodings[transport]
   if (!encoding) return undefined
 
@@ -459,7 +461,7 @@ const CODEX_MODEL_PATCHES: PiCatalogModelPatch[] = [
     name,
     thinkingLevelMap: compilePiReasoningCapabilities('openai-responses', id)?.thinkingLevelMap,
     cost: ZERO_MODEL_COST,
-    // Astra 的 372K 是 Proma 显式覆盖值，即便 Pi catalog 后续收录原生条目也要保留。
+    // Astra 的 372K 是 Proma 显式覆盖值，即便 Pi catalog 后续收录了原生条目也要保留。
     ...id === 'gpt-6.2-astra' ? { contextWindow: CODEX_GPT_6_CONTEXT_WINDOW } : {},
   })),
   {
@@ -767,6 +769,7 @@ export async function resolvePiReasoningCapability(
   const profile = resolveReasoningProfile({
     modelId: resolvedModelId,
     transport,
+    provider,
   })
   // Gemini 4 的推理能力按协议决定，不采用跨 provider 命中的 catalog 条目（见 resolveGemini4PiModelSpec）。
   const gemini4Spec = resolveGemini4PiModelSpec(resolvePiApi(provider), resolvedModelId)
@@ -786,7 +789,8 @@ async function resolvePiModelDefaults(input: PiAgentQueryOptions): Promise<PiMod
   const catalogModel = input.model ? await findPiCatalogModel(input.provider, input.model) : undefined
   const codexAlignedCapabilities = getCodexAlignedGPT5Capabilities(input.model)
   const api = resolvePiApi(input.provider)
-  const providerSpecificCapabilities = compilePiReasoningCapabilities(api, input.model)
+  const qwenCapability = getQwenModelCapability(input.model)
+  const providerSpecificCapabilities = compilePiReasoningCapabilities(api, input.model, input.provider)
   const glmModelId = input.model?.toLowerCase()
   const isVolcengineGlm5x = input.provider === 'doubao-api'
     && (glmModelId === 'glm-5.2' || glmModelId === 'glm-5.3')
@@ -813,16 +817,20 @@ async function resolvePiModelDefaults(input: PiAgentQueryOptions): Promise<PiMod
     compat: shouldForceAdaptiveThinking
       ? { ...providerSpecificCapabilities?.compat, forceAdaptiveThinking: true }
       : providerSpecificCapabilities?.compat,
-    input: catalogModel ? [...catalogModel.input] : ['text', 'image'],
+    input: qwenCapability ? ['text', 'image'] : catalogModel ? [...catalogModel.input] : ['text', 'image'],
     cost: catalogModel ? { ...catalogModel.cost } : { ...ZERO_MODEL_COST },
     // Codex 对齐策略优先；其他模型仍保留 catalog 与 shared inference 中更大的已验证能力。
+    // qwen4 / qwen3.8 的 1M 窗口与输出上限以 shared 能力表为准（Pi catalog 尚未收录 qwen4）。
     contextWindow: gemini4Spec?.contextWindow
       ?? codexAlignedCapabilities?.contextWindow
+      ?? qwenCapability?.contextWindow
       ?? Math.max(catalogContextWindow, inferredContextWindow),
     // Pi catalog 缺少时，GLM-5.3 系列仍按官方 128K 输出上限注册。
     maxTokens: gemini4Spec
       ? gemini4Spec.maxTokens
-      : isVolcengineGlm5x
+      : qwenCapability
+        ? qwenCapability.maxTokens
+        : isVolcengineGlm5x
         ? VOLCENGINE_GLM_MAX_TOKENS
         : (catalogModel?.maxTokens
           ?? (isCatalogMissingGlm53Family
