@@ -177,3 +177,33 @@ describe('非 Gemini 4 模型不受影响', () => {
     expect(capability?.levels).not.toContain('minimal')
   })
 })
+
+describe('GPT-6.2 Sol / Astra 的 Pi 注册', () => {
+  const memtensorOpenAiBaseUrl = 'https://api-int.memtensor.cn/v1'
+  const GPT_62_THINKING_LEVEL_MAP = { off: 'low', minimal: 'low', xhigh: 'xhigh', max: 'max' }
+
+  for (const [modelId, contextWindow] of [['gpt-6.2-sol', 500_000], ['gpt-6.2-astra', 372_000]] as const) {
+    test(`Given ${modelId} When 注册 custom 渠道 Then 开推理、带档位映射且窗口按 Codex 基线`, async () => {
+      const model = await buildTestModel('custom', modelId, memtensorOpenAiBaseUrl)
+      expect(model.api).toBe('openai-completions')
+      expect(model.reasoning).toBe(true)
+      expect(model.thinkingLevelMap).toEqual(GPT_62_THINKING_LEVEL_MAP)
+      expect((model.compat as { supportsReasoningEffort?: boolean } | undefined)?.supportsReasoningEffort).toBe(true)
+      expect(model.contextWindow).toBe(contextWindow)
+    })
+  }
+
+  test('Given GPT-6.2 When 解析 capability Then 与 Astra 同档位、默认 low', async () => {
+    expect(await resolvePiReasoningCapability('custom', 'gpt-6.2-astra')).toEqual({
+      source: 'profile',
+      levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+      defaultLevel: 'low',
+    })
+  })
+
+  test('Given 会话档位 off When 构造请求 Then reasoning_effort 归一为 low', async () => {
+    const model = await buildTestModel('custom', 'gpt-6.2-sol', memtensorOpenAiBaseUrl)
+    const payload = await capturePayload(model, 'off')
+    expect(payload.reasoning_effort).toBe('low')
+  })
+})

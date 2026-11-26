@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { getGeminiModelCapability } from '../utils/gemini-model-capabilities'
-import { inferContextWindow } from '../utils/context-window'
+import { inferCodexAlignedGPT5ContextWindow, inferContextWindow } from '../utils/context-window'
 import {
   getGemini4ModelLeafId,
   inferReasoningTransport,
@@ -137,6 +137,45 @@ describe('GPT-6.1 Terra / Sol reasoning profile', () => {
     for (const id of ['gpt-6.1-terra-preview', 'gpt-61-terra', 'gpt-6.1-terrax']) {
       expect(resolveReasoningProfile({ modelId: id, transport: 'openai-completions' })).toBeUndefined()
     }
+  })
+})
+
+describe('GPT-6.2 Sol / Astra reasoning profile', () => {
+  test('Given gpt-6.2-sol When 双 transport Then 命中 Astra 同档位 profile', () => {
+    for (const transport of ['openai-completions', 'openai-responses'] as const) {
+      const profile = resolveReasoningProfile({ modelId: 'gpt-6.2-sol', transport })
+      expect(profile?.id).toBe('openai-reasoning-6.2')
+      expect(profile?.levels).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+      expect(profile?.defaultLevel).toBe('low')
+      expect(profile?.encodings[transport]?.kind).toBe('openai-reasoning-effort')
+      expect(profile?.encodings[transport]?.effortMap).toMatchObject({ off: 'low', minimal: 'low', xhigh: 'xhigh', max: 'max' })
+    }
+  })
+
+  test('Given gpt-6.2-astra 与官方 -1 后缀 When 解析 Then 同一 profile', () => {
+    for (const modelId of ['gpt-6.2-astra', 'gpt-6.2-astra-1', 'gpt-6.2-sol-1', ' GPT-6.2-Sol ', 'gpt-6.2-sol[1m]']) {
+      expect(resolveReasoningProfile({ modelId, transport: 'openai-completions' })?.id).toBe('openai-reasoning-6.2')
+    }
+  })
+
+  test('Given gpt-6.2 When off 或 minimal Then 归一为 low', () => {
+    const profile = resolveReasoningProfile({ modelId: 'gpt-6.2-sol', transport: 'openai-completions' })!
+    expect(profile.normalize('off')).toBe('low')
+    expect(profile.normalize('minimal')).toBe('low')
+    expect(profile.normalize('xhigh')).toBe('xhigh')
+  })
+
+  test('Given 相近 ID When 解析 Then 不误伤', () => {
+    for (const id of ['gpt-6.2-sol-preview', 'gpt-62-sol', 'gpt-6.2-luna', 'gpt-6.2-solx']) {
+      expect(resolveReasoningProfile({ modelId: id, transport: 'openai-completions' })).toBeUndefined()
+    }
+  })
+
+  test('Given GPT-6.2 When 推断上下文窗口 Then Sol 500K、Astra 372K', () => {
+    expect(inferContextWindow('gpt-6.2-sol')).toBe(500_000)
+    expect(inferContextWindow('gpt-6.2-astra')).toBe(372_000)
+    // 与商业版一致：窗口推断只精确匹配官方 ID，`-1` 变体仍由 catalog 决定。
+    expect(inferCodexAlignedGPT5ContextWindow('gpt-6.2-sol-1')).toBeUndefined()
   })
 })
 

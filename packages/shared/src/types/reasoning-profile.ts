@@ -1,4 +1,4 @@
-import { isGpt6AstraFamily, isGpt6LunaFamily, isGpt6SolFamily } from '../utils/model-family'
+import { isGpt62ReasoningModel, isGpt6AstraFamily, isGpt6LunaFamily, isGpt6SolFamily } from '../utils/model-family'
 import type { ProviderType } from './channel'
 import type { AgentThinkingLevel } from './agent'
 
@@ -53,7 +53,7 @@ export interface ReasoningEncoding {
 }
 
 export interface ReasoningProfile {
-  id: 'deepseek-v4-flash' | 'deepseek-flash' | 'deepseek-v4-pro' | 'deepseek-v4.1-flash' | 'deepseek-v4.1-pro' | 'kimi-k3' | 'glm-5.2' | 'glm-5.3' | 'openai-reasoning-standard' | 'openai-reasoning-max' | 'openai-reasoning-astra' | 'openai-reasoning-terra' | 'openai-reasoning-sol-luna' | 'gemini-4-argon' | 'gemini-4-carbon'
+  id: 'deepseek-v4-flash' | 'deepseek-flash' | 'deepseek-v4-pro' | 'deepseek-v4.1-flash' | 'deepseek-v4.1-pro' | 'kimi-k3' | 'glm-5.2' | 'glm-5.3' | 'openai-reasoning-standard' | 'openai-reasoning-max' | 'openai-reasoning-astra' | 'openai-reasoning-6.2' | 'openai-reasoning-terra' | 'openai-reasoning-sol-luna' | 'gemini-4-argon' | 'gemini-4-carbon'
   levels: readonly AgentThinkingLevel[]
   defaultLevel: AgentThinkingLevel
   normalize(level: AgentThinkingLevel | undefined): AgentThinkingLevel
@@ -377,6 +377,12 @@ const OPENAI_ASTRA_PROFILE: ReasoningProfile = {
   },
 }
 
+/** GPT-6.2 Sol / Astra 与 Astra 使用同一套档位，仅区分 profile 身份。 */
+const OPENAI_62_PROFILE: ReasoningProfile = {
+  ...OPENAI_ASTRA_PROFILE,
+  id: 'openai-reasoning-6.2',
+}
+
 /** GPT-6.1 Terra 与 Astra 使用同一套档位，仅区分 profile 身份。 */
 const OPENAI_TERRA_PROFILE: ReasoningProfile = {
   ...OPENAI_ASTRA_PROFILE,
@@ -460,6 +466,7 @@ export const REASONING_PROFILES: readonly ReasoningProfile[] = [
   OPENAI_STANDARD_PROFILE,
   OPENAI_MAX_PROFILE,
   OPENAI_ASTRA_PROFILE,
+  OPENAI_62_PROFILE,
   OPENAI_TERRA_PROFILE,
   OPENAI_SOL_LUNA_PROFILE,
   GEMINI_4_ARGON_PROFILE,
@@ -484,6 +491,10 @@ export function resolveReasoningProfile(input: ResolveReasoningProfileInput): Re
   // GPT-6.1 Terra 是 Responses 协议模型；自定义渠道走 openai-completions 时仍需独立 profile。
   if (modelId === 'gpt-6.1-terra' || modelId === 'gpt-6.1-terra-1') {
     return OPENAI_TERRA_PROFILE.encodings[input.transport] ? OPENAI_TERRA_PROFILE : undefined
+  }
+  // GPT-6.2 的 ID 既不匹配 Astra/Sol/Luna 家族正则，也不在 gpt-5.x 兜底范围内。
+  if (isGpt62ReasoningModel(modelId)) {
+    return OPENAI_62_PROFILE.encodings[input.transport] ? OPENAI_62_PROFILE : undefined
   }
   if (isGpt6AstraFamily(modelId)) {
     return OPENAI_ASTRA_PROFILE.encodings[input.transport] ? OPENAI_ASTRA_PROFILE : undefined

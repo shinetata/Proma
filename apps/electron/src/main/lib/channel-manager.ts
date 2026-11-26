@@ -191,6 +191,15 @@ const PRESET_MODEL_CANDIDATE_UPDATES: readonly {
     },
   },
   {
+    id: 'openai-codex-gpt-6-2-sol-astra-v1',
+    candidates: {
+      'openai-codex': [
+        { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', enabled: true },
+        { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', enabled: true },
+      ],
+    },
+  },
+  {
     id: 'openai-codex-gpt-6-1-terra-v1',
     candidates: {
       'openai-codex': [

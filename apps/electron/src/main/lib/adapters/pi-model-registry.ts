@@ -421,7 +421,24 @@ function applyPiModelCapabilityOverrides(model: PiCatalogModel | undefined): PiC
 }
 
 /** Pi catalog 尚未收录的 Codex 模型；注册前先补齐完整条目。 */
+const CODEX_GPT_62_MODELS = [
+  { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' },
+  { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra' },
+] as const
+
 const CODEX_MODEL_FALLBACKS: readonly PiCatalogModelPatch[] = [
+  ...CODEX_GPT_62_MODELS.map(({ id, name }) => ({
+    id,
+    name,
+    api: 'openai-codex-responses' as Api,
+    provider: 'openai-codex' as KnownProvider,
+    baseUrl: CODEX_BASE_URL,
+    reasoning: true,
+    input: ['text', 'image'] as PiCatalogModel['input'],
+    cost: ZERO_MODEL_COST,
+    contextWindow: inferContextWindow(id) ?? DEFAULT_CONTEXT_WINDOW,
+    maxTokens: CODEX_MAX_TOKENS,
+  })),
   {
     id: 'gpt-6.1-terra',
     name: 'GPT-6.1 Terra',
@@ -437,6 +454,14 @@ const CODEX_MODEL_FALLBACKS: readonly PiCatalogModelPatch[] = [
 ]
 
 const CODEX_MODEL_PATCHES: PiCatalogModelPatch[] = [
+  ...CODEX_GPT_62_MODELS.map(({ id, name }) => ({
+    id,
+    name,
+    thinkingLevelMap: compilePiReasoningCapabilities('openai-responses', id)?.thinkingLevelMap,
+    cost: ZERO_MODEL_COST,
+    // Astra 的 372K 是 Proma 显式覆盖值，即便 Pi catalog 后续收录原生条目也要保留。
+    ...id === 'gpt-6.2-astra' ? { contextWindow: CODEX_GPT_6_CONTEXT_WINDOW } : {},
+  })),
   {
     // catalog 尚无 Terra 条目（由 CODEX_MODEL_FALLBACKS 补齐）；这里只覆盖思考档位与计费。
     id: 'gpt-6.1-terra',
