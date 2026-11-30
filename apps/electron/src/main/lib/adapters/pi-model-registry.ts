@@ -16,6 +16,7 @@ import {
   getGeminiModelCapability,
   getGemini4ModelLeafId,
   getQwenModelCapability,
+  getQwenModelLeafId,
   isGpt6AstraFamily,
   isGpt6LunaFamily,
   isGpt6SolFamily,
@@ -749,6 +750,11 @@ export async function resolvePiImageInputCapability(
   return catalogModel.input.includes('image') ? 'supported' : 'unsupported'
 }
 
+/** Token Plan 不接受 qwen4-max 思考字段，不能继承其他渠道的 Pi catalog 能力。 */
+function isQwenTokenPlanThinkingUnsupported(provider: ProviderType, modelId: string | undefined): boolean {
+  return provider === 'qwen-token-plan' && getQwenModelLeafId(modelId) === 'qwen4-max'
+}
+
 /**
  * 解析 Pi runtime 的会话级 reasoning capability。
  *
@@ -760,6 +766,7 @@ export async function resolvePiReasoningCapability(
   modelId: string | undefined,
 ): Promise<ReasoningCapability | undefined> {
   const resolvedModelId = stripLegacyAgentSdkContextSuffix(modelId)
+  if (isQwenTokenPlanThinkingUnsupported(provider, resolvedModelId)) return undefined
   const catalogModel = resolvedModelId
     ? await findPiCatalogModel(provider, resolvedModelId)
     : undefined
@@ -804,12 +811,14 @@ async function resolvePiModelDefaults(input: PiAgentQueryOptions): Promise<PiMod
   const shouldForceAdaptiveThinking = shouldForcePiAdaptiveThinking(api, catalogModel, input.model)
   // Gemini 4 的尺寸与推理开关按协议固定，优先于 catalog；其余模型不受影响。
   const gemini4Spec = resolveGemini4PiModelSpec(api, input.model)
-  const reasoning = gemini4Spec?.reasoning ?? catalogModel?.reasoning ?? true
+  const reasoningOverride = isQwenTokenPlanThinkingUnsupported(input.provider, input.model)
+    ? false
+    : gemini4Spec?.reasoning
   return {
     api,
-    reasoning,
-    // Gemini 4 在 Anthropic 兼容协议下不推理可调，不携带 catalog 中属于其他协议的档位映射。
-    thinkingLevelMap: gemini4Spec?.reasoning === false
+    reasoning: reasoningOverride ?? catalogModel?.reasoning ?? true,
+    // 不可调思考的渠道不继承其他协议的档位映射。
+    thinkingLevelMap: reasoningOverride === false
       ? undefined
       : gemini4Spec?.thinkingLevelMap
         ?? providerSpecificCapabilities?.thinkingLevelMap

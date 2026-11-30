@@ -112,6 +112,53 @@ describe('Gemini 4 在 Google 原生协议下的 Pi 注册', () => {
   })
 })
 
+describe('Gemini 4 Neon 通过 Pi 与 Google SDK 发出原生思考档位', () => {
+  test('Given Google 渠道 When 使用四档发请求 Then HTTP 请求体分别发送 LOW / MEDIUM / HIGH / XHIGH', async () => {
+    const requests: Array<{ pathname: string; body: Record<string, unknown> }> = []
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(request) {
+        requests.push({
+          pathname: new URL(request.url).pathname,
+          body: await request.json() as Record<string, unknown>,
+        })
+        return new Response('data: {"candidates":[{"content":{"role":"model","parts":[{"text":"OK"}]},"finishReason":"STOP"}]}\n\n', {
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      },
+    })
+    try {
+      const modelId = 'gemini-4-neon'
+      const model = await buildTestModel('google', modelId, server.url.origin)
+      expect(model.contextWindow).toBe(1_048_576)
+      expect(model.maxTokens).toBe(65_536)
+      expect(model.thinkingLevelMap?.xhigh).toBe('xhigh')
+      expect(await resolvePiReasoningCapability('google', modelId)).toEqual({
+        source: 'pi-catalog', levels: ['low', 'medium', 'high', 'xhigh'], defaultLevel: 'high',
+      })
+      for (const level of ['low', 'medium', 'high', 'xhigh'] as const) {
+        const stream = streamSimple(model, {
+          messages: [{ role: 'user', content: 'hi', timestamp: Date.now() }],
+        }, { apiKey: 'test-key', reasoning: level, signal: AbortSignal.timeout(2_000) })
+        expect((await stream.result()).stopReason).toBe('stop')
+      }
+      expect(requests).toHaveLength(4)
+      for (const [index, apiLevel] of ['LOW', 'MEDIUM', 'HIGH', 'XHIGH'].entries()) {
+        expect(requests[index]?.pathname).toBe('/v1beta/models/gemini-4-neon:streamGenerateContent')
+        expect(requests[index]?.body.generationConfig).toMatchObject({
+          maxOutputTokens: 65_536,
+          thinkingConfig: { includeThoughts: true, thinkingLevel: apiLevel },
+        })
+        const { thinkingConfig } = requests[index]?.body.generationConfig as { thinkingConfig: object }
+        expect(thinkingConfig).not.toHaveProperty('thinkingBudget')
+      }
+    } finally {
+      server.stop(true)
+    }
+  }, 10_000)
+})
+
 describe('Gemini 4 在 Anthropic 兼容协议下的 Pi 注册', () => {
   const baseUrl = 'https://api-int.memtensor.cn/v1/messages'
 
@@ -246,17 +293,18 @@ describe('Qwen4 Max 的 Pi 注册', () => {
     expect(await resolvePiReasoningCapability('qwen-token-plan', 'qwen4-max')).toBeUndefined()
   })
 
-  test('Given qwen-token-plan 渠道 When 构造请求 Then 不发送 adaptive / output_config', async () => {
+  test('Given qwen-token-plan 渠道 When 构造请求 Then 不继承其他渠道的思考参数', async () => {
     const model = await buildTestModel(
       'qwen-token-plan',
       'qwen4-max',
       'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic/v1/messages',
     )
+    expect(model.reasoning).toBe(false)
     expect(model.thinkingLevelMap).toBeUndefined()
     expect((model.compat as { forceAdaptiveThinking?: boolean } | undefined)?.forceAdaptiveThinking).toBeUndefined()
     const payload = await capturePayload(model, 'high')
     expect(payload).not.toHaveProperty('output_config')
-    expect((payload.thinking as Record<string, unknown> | undefined)?.type).not.toBe('adaptive')
+    expect(payload).not.toHaveProperty('thinking')
   })
 })
 
