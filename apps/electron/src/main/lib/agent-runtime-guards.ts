@@ -11,7 +11,13 @@
 import type { AgentMessage, AgentToolResult } from '@earendil-works/pi-agent-core'
 import type { JsonSchemaOutputFormat, SDKResultMessage } from '@proma/shared'
 
-export type RuntimeGuardStopReason = 'max_turns' | 'max_budget_usd' | 'output_validation_failed'
+export type RuntimeGuardStopReason =
+  | 'max_turns'
+  | 'max_budget_usd'
+  | 'output_validation_failed'
+  | 'cache_miss_streak'
+  | 'failure_streak'
+  | 'session_budget'
 
 export interface RuntimeGuardResultOverride {
   subtype: SDKResultMessage['subtype']
@@ -25,6 +31,13 @@ export interface AgentRuntimeGuard {
   applyToolResult<TDetails>(result: AgentToolResult<TDetails>): AgentToolResult<TDetails>
   getLimitResultOverride(): RuntimeGuardResultOverride | undefined
   getResultOverride(messages: AgentMessage[]): RuntimeGuardResultOverride | undefined
+  /**
+   * 外部健康检测（缓存持续失效、连续失败等）要求停止。
+   *
+   * 与预算/轮次限制共用同一套停止点：之后的 prompt、工具调用与排队消息都会被拦下，
+   * 终态 result 会携带这里提供的说明。重复调用以第一次的原因为准。
+   */
+  requestStop(reason: RuntimeGuardLimitStopReason, message: string): void
 }
 
 export interface AgentRuntimeGuardOptions {
@@ -44,6 +57,8 @@ interface GuardState {
   maxTurnsReached: boolean
   budgetReached: boolean
   stopReason?: RuntimeGuardLimitStopReason
+  /** 外部健康检测给出的停止原因与说明；优先于预算/轮次结论。 */
+  externalStop?: { reason: RuntimeGuardLimitStopReason; message: string }
 }
 
 type RuntimeGuardLimitStopReason = Exclude<RuntimeGuardStopReason, 'output_validation_failed'>
@@ -61,7 +76,7 @@ export function createAgentRuntimeGuard(options: AgentRuntimeGuardOptions): Agen
   const maxBudgetUsd = normalizePositiveNumber(options.maxBudgetUsd)
   const getLimitResultOverride = (): RuntimeGuardResultOverride | undefined => {
     const reason = markLimitStopReason(state, maxTurns, maxBudgetUsd)
-    return reason ? createLimitResultOverride(reason, maxTurns, maxBudgetUsd) : undefined
+    return reason ? createLimitResultOverride(state, reason, maxTurns, maxBudgetUsd) : undefined
   }
 
   return {
@@ -110,6 +125,11 @@ export function createAgentRuntimeGuard(options: AgentRuntimeGuardOptions): Agen
         errors: validation.map((failure) => `${failure.path}: ${failure.message}`),
       }
     },
+
+    requestStop(reason, message) {
+      // 首次结论优先：已经因缓存/失败停下的会话不应被后续判定改写。
+      state.externalStop ??= { reason, message }
+    },
   }
 }
 
@@ -119,6 +139,11 @@ function markLimitStopReason(
   maxBudgetUsd: number | undefined,
 ): RuntimeGuardLimitStopReason | undefined {
   if (state.stopReason) return state.stopReason
+  // 外部健康检测（缓存持续失效、连续失败）优先于预算与轮次。
+  if (state.externalStop) {
+    state.stopReason = state.externalStop.reason
+    return state.stopReason
+  }
   if (state.budgetReached && maxBudgetUsd != null) {
     state.stopReason = 'max_budget_usd'
     return state.stopReason
@@ -131,10 +156,19 @@ function markLimitStopReason(
 }
 
 function createLimitResultOverride(
+  state: GuardState,
   reason: RuntimeGuardLimitStopReason,
   maxTurns: number | undefined,
   maxBudgetUsd: number | undefined,
 ): RuntimeGuardResultOverride {
+  if (state.externalStop && state.externalStop.reason === reason) {
+    return {
+      subtype: 'error_during_execution',
+      terminalReason: state.externalStop.reason,
+      errors: [state.externalStop.message],
+    }
+  }
+
   if (reason === 'max_budget_usd') {
     return {
       subtype: 'error_max_budget_usd',
@@ -143,10 +177,18 @@ function createLimitResultOverride(
     }
   }
 
+  if (reason === 'max_turns') {
+    return {
+      subtype: 'error_max_turns',
+      terminalReason: 'max_turns',
+      errors: [`已达到 Agent 最大轮次限制（${maxTurns}），已停止后续 prompt、工具调用与排队消息。`],
+    }
+  }
+
   return {
-    subtype: 'error_max_turns',
-    terminalReason: 'max_turns',
-    errors: [`已达到 Agent 最大轮次限制（${maxTurns}），已停止后续 prompt、工具调用与排队消息。`],
+    subtype: 'error_during_execution',
+    terminalReason: reason,
+    errors: ['Agent 已停止后续 prompt、工具调用与排队消息。'],
   }
 }
 

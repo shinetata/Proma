@@ -45,7 +45,7 @@ import type {
   ToolDefinition,
 } from '@earendil-works/pi-coding-agent'
 import type { Transport as PiAgentTransport } from '@earendil-works/pi-ai'
-import type { AssistantMessageEvent } from '@earendil-works/pi-ai'
+import type { AssistantMessageEvent, AssistantMessageEventStream } from '@earendil-works/pi-ai'
 import type { AgentToolResult, AgentToolUpdateCallback } from '@earendil-works/pi-agent-core'
 import type { AssistantMessage } from '@earendil-works/pi-ai/compat'
 import { Type, type TSchema } from 'typebox'
@@ -54,6 +54,8 @@ import {
   createAgentRuntimeGuard,
   type AgentRuntimeGuard,
 } from '../agent-runtime-guards'
+import { createSessionHealthGuard, type SessionHealthGuard, type SessionHealthUsage } from './agent-session-health'
+import { DEFAULT_STREAM_STALL_TIMEOUT_MS, installStreamStallWatchdog } from './pi-stream-watchdog'
 import {
   createPromaManagedResourceLoaderOptions,
   createPromaProjectInstructionFilesOverride,
@@ -68,6 +70,7 @@ import { createCodexFastModeExtension, withCodexFastModeServiceTier } from './pi
 import { createDeepSeekReasoningRequestExtension } from './pi-deepseek-reasoning-request-settings'
 import { createGoogleRequestCompatExtension, isOfficialGoogleGenerativeAiBaseUrl } from './pi-google-request-compat'
 import { createOpenAIReasoningRequestExtension } from './pi-openai-reasoning-request-settings'
+import { resolvePiPromptCacheRetention } from './pi-prompt-cache-retention'
 import { mergeRuntimeEnv, type AgentRuntimeEnv } from '../agent-runtime-env'
 import {
   applyThinkingReplayPolicy,
@@ -168,10 +171,35 @@ export interface PiAgentQueryOptions extends AgentQueryInput {
   onModelResolved?: (model: string) => void
   onContextWindow?: (contextWindow: number) => void
   onRetry?: (update: import('./pi-retry-control').PiRetryUpdate) => void
+  /**
+   * 每次模型请求返回后的用量快照，供会话实时成本显示。
+   *
+   * `costUsd` 是单次请求计费，`runCostUsd` 是本轮累计；两者都来自 provider 实际回报，
+   * 不是估算。缓存未命中连击也一并透传，便于 UI 直接提示异常。
+   */
+  onSessionUsage?: (usage: SessionHealthUsage & {
+    runCostUsd: number
+    consecutiveCacheMisses: number
+  }) => void
   /** 渲染进程创建的本轮流式开始时间，用于隔离迟到的 native retry 事件。 */
   retryRunStartedAt?: number
   thinkingLevel?: AgentThinkingLevel
   maxBudgetUsd?: number
+  /**
+   * 连续多少次“全量缓存未命中”后停止本次运行。
+   * 未传时使用默认阈值；传 0 可关闭该检测。
+   */
+  maxConsecutiveCacheMisses?: number
+  /**
+   * 连续失败多少次后不再自动重试。
+   * 未传时使用默认阈值；传 0 可关闭该检测。
+   */
+  maxConsecutiveFailures?: number
+  /**
+   * 模型流没有事件到达的静默上限（毫秒）。
+   * 未传时使用默认值；传 0 关闭停滞检测。
+   */
+  streamStallTimeoutMs?: number
   outputFormat?: JsonSchemaOutputFormat
   /** Proma 聚合的附加目录；Pi 内置工具 factory 不接收多 root 参数，编排层会把它们注入 systemPrompt。 */
   additionalDirectories?: string[]
@@ -1505,6 +1533,60 @@ export class PiAgentAdapter implements AgentProviderAdapter {
     this.activeSessions.set(input.sessionId, active)
     const queue = createAsyncQueue<SDKMessage>()
     const runtimeGuard = createAgentRuntimeGuard(input)
+    // 会话请求健康守护：缓存持续失效 / 连续失败时把结论交给 runtimeGuard 停止后续轮次。
+    // 预算由 runtimeGuard 自己管，这里不重复设置，避免两套阈值互相掩盖。
+    const healthGuard: SessionHealthGuard = createSessionHealthGuard({
+      maxConsecutiveCacheMisses: input.maxConsecutiveCacheMisses,
+      maxConsecutiveFailures: input.maxConsecutiveFailures,
+    })
+    // 同一个失败消息可能被 Pi 多次询问是否重试；健康检测只计一次。
+    const reportedFailures = new WeakSet<object>()
+    /**
+     * 最近一次因“流停滞”被看门狗中断的时刻。
+     * 非用户触发的 abort 在 Pi 侧只是 `stopReason: 'aborted'`，没有任何错误文本；
+     * 记下这个时刻，message_end 时给对应消息补上中断原因，避免用户看到莫名其妙的停止。
+     */
+    let stallAbortedAt: number | undefined
+    /** 因停滞被中断、且尚未用掉重试机会的失败消息。 */
+    const stalledAbortedMessages = new WeakSet<object>()
+    /** 已经计入重试预算的消息。Pi 会就同一条失败消息多次询问是否重试。 */
+    const countedStallRecoveries = new WeakSet<object>()
+    /** 停滞中断的原地重试次数。网关会把同一请求路由到不同上游，重试一次值得。 */
+    const MAX_STALLED_STREAM_RECOVERIES = 1
+    let stalledStreamRecoveries = 0
+    const consumeStalledStreamRecovery = (failedMessage: object): boolean => {
+      if (!stalledAbortedMessages.has(failedMessage)) return false
+      if (!countedStallRecoveries.has(failedMessage)) {
+        if (stalledStreamRecoveries >= MAX_STALLED_STREAM_RECOVERIES) return false
+        countedStallRecoveries.add(failedMessage)
+        stalledStreamRecoveries += 1
+        console.warn(
+          `[Pi SDK] 模型响应停滞被中断，原地重试（${stalledStreamRecoveries}/${MAX_STALLED_STREAM_RECOVERIES}）: ${input.sessionId}`,
+        )
+      }
+      return true
+    }
+    const reportFailureOnce = (failedMessage: object): { message: string } | undefined => {
+      if (reportedFailures.has(failedMessage)) return undefined
+      reportedFailures.add(failedMessage)
+      const stop = healthGuard.recordFailure()
+      if (!stop) return undefined
+      runtimeGuard.requestStop(stop.reason, stop.message)
+      return { message: stop.message }
+    }
+    /**
+     * 记录一次成功请求的用量；连续全量未命中达到阈值时要求本���停止。
+     * 与成本显示共用同一份计数，避免两处口径不一致。
+     */
+    const recordRequestUsage = (usage: SessionHealthUsage): void => {
+      const stop = healthGuard.recordRequest(usage)
+      if (stop) runtimeGuard.requestStop(stop.reason, stop.message)
+      input.onSessionUsage?.({
+        ...usage,
+        runCostUsd: healthGuard.totalRunCostUsd(),
+        consecutiveCacheMisses: healthGuard.snapshot().consecutiveCacheMisses,
+      })
+    }
     // 同一 session 的新请求可能在旧 IPC 事件之后开始；所有 retry 生命周期均携带这一轮标识。
     const retryRunStartedAt = input.retryRunStartedAt ?? Date.now()
     active.runtimeGuard = runtimeGuard
@@ -1752,11 +1834,68 @@ export class PiAgentAdapter implements AgentProviderAdapter {
       }
       // 代理作用域必须只覆盖模型 provider stream：在整个 session.prompt() 链上设
       // AsyncLocalStorage 会把 MCP/产品工具等同一 Agent loop 中的 fetch 也错误地送进 Codex 代理。
+      //
+      // 同时在这里挂停滞看门狗：SDK 的 timeout 只覆盖“发请求到响应头返回”，
+      // 响应头之后的 body 读取没有计时器，上游挂住时客户端会一直等到外层超时。
+      // 实测会话里出现过 460s / 549s 的挂死，期间网关侧还在内部重放同一份大 payload。
       const providerStreamFn = session.agent.streamFunction
-      session.agent.streamFunction = (requestModel, context, options) => runWithPiRequestProxy(
-        requestProxyDispatcher,
-        () => providerStreamFn(requestModel, context, options),
-      )
+      const stallTimeoutMs = input.streamStallTimeoutMs
+      /** 给一条已是实体的流装上停滞看门狗。 */
+      const attachStallWatchdog = (
+        stream: AssistantMessageEventStream,
+        stallController: AbortController,
+      ): AssistantMessageEventStream => {
+        const watchdog = installStreamStallWatchdog(stream, {
+          ...(stallTimeoutMs != null && { timeoutMs: stallTimeoutMs }),
+          onStall: (silentForMs) => {
+            const seconds = Math.round(silentForMs / 1000)
+            stallAbortedAt = Date.now()
+            console.warn(
+              `[Pi SDK] 模型响应停滞 ${seconds}s，已中断请求（${input.sessionId}）。`
+              + '响应头已返回但流内无任何事件，继续等待会让服务端持续重放同一份上下文。',
+            )
+            stallController.abort()
+          },
+        })
+        // 流结束后停止计时；watchdog 是 best-effort，不能影响主流程。
+        void stream.result().then(
+          () => watchdog.dispose(),
+          () => watchdog.dispose(),
+        )
+        return stream
+      }
+      session.agent.streamFunction = (requestModel, context, options) => {
+        // 看门狗需要自己的 controller：外部 signal 来自上层，不能替它 abort。
+        const stallController = new AbortController()
+        const externalSignal = options?.signal
+        if (externalSignal) {
+          if (externalSignal.aborted) {
+            stallController.abort()
+          } else {
+            externalSignal.addEventListener('abort', () => stallController.abort(), { once: true })
+          }
+        }
+        // 第三方 Anthropic 中转普遍只有 1 小时缓存条目可用，5 分钟条目每次都落空、
+        // 整段 prompt 重写一遍。缓存策略见 pi-prompt-cache-retention.ts 的实测说明。
+        const promptCacheRetention = options?.cacheRetention
+          ?? resolvePiPromptCacheRetention(requestModel, input.model, input.runtimeEnv?.env, input.provider)
+        const maybeStream = runWithPiRequestProxy(
+          requestProxyDispatcher,
+          () => providerStreamFn(requestModel, context, {
+            ...options,
+            ...(promptCacheRetention ? { cacheRetention: promptCacheRetention } : {}),
+            signal: stallController.signal,
+          }),
+        )
+        if (stallTimeoutMs === 0) return maybeStream
+        // StreamFn 允许返回 Promise<Stream>（provider 需要异步取凭据时）；两种形态都要装上。
+        if (typeof (maybeStream as Promise<unknown>)?.then === 'function') {
+          return (maybeStream as Promise<AssistantMessageEventStream>).then(
+            (stream) => attachStallWatchdog(stream, stallController),
+          )
+        }
+        return attachStallWatchdog(maybeStream as AssistantMessageEventStream, stallController)
+      }
       installRuntimeGuardHooks(session, runtimeGuard)
       installCurrentSessionCompactionHooks(session)
       // Proma 的失败分类要盖在 Pi 自带重试判定之上，否则网关特定错误（额度不足、
@@ -1778,6 +1917,9 @@ export class PiAgentAdapter implements AgentProviderAdapter {
           }
           return status === 'started' || status === 'pending'
         },
+        onFailure: reportFailureOnce,
+        shouldStopRetrying: () => !healthGuard.shouldRetryAfterFailure(),
+        recoverStalledStream: consumeStalledStreamRecovery,
       })
       if (!retryClassifierInstalled) {
         console.warn('[Pi SDK] 未找到 _isRetryableError，Proma 网络重试分类未生效；请检查 Pi 版本兼容性')
@@ -1866,6 +2008,24 @@ export class PiAgentAdapter implements AgentProviderAdapter {
               break
             }
             case 'message_end': {
+              // 健康检测与成本统计：每次模型响应结束时记录实际用量。
+              // 失败消息同样计入连续失败（与 retry classifier 共用 WeakSet 去重）。
+              if (isAssistantPiMessage(event.message)) {
+                const assistantMessage = event.message as AssistantMessage
+                const usage = assistantMessage.usage
+                if (assistantMessage.stopReason === 'error') {
+                  reportFailureOnce(assistantMessage)
+                } else if (assistantMessage.stopReason !== 'aborted' && usage) {
+                  recordRequestUsage({
+                    input: usage.input ?? 0,
+                    cacheRead: usage.cacheRead ?? 0,
+                    cacheWrite: usage.cacheWrite ?? 0,
+                    costUsd: usage.cost?.total ?? 0,
+                  })
+                  // 成功拿到完整响应，之前的停滞中断不再影响后续判定。
+                  stallAbortedAt = undefined
+                }
+              }
               if (active.interrupting && isAbortedAssistantMessage(event.message)) {
                 const converted = convertPiMessage(event.message, session.sessionId, input.model, {
                   uuid: assistantUuidFor(),
@@ -1879,10 +2039,43 @@ export class PiAgentAdapter implements AgentProviderAdapter {
               const converted = convertPiMessage(event.message, session.sessionId, input.model, {
                 ...(assistantUuid && { uuid: assistantUuid }),
               })
+              // 看门狗中断的请求在 Pi 侧只是 aborted、无错误文本；这里补上中断原因，
+              // 否则用户只会看到“回答突然停了”而不知道是响应停滞超时。
+              if (
+                converted?.type === 'assistant'
+                && stallAbortedAt != null
+                && (event.message as AssistantMessage).stopReason === 'aborted'
+              ) {
+                // 先把消息记下来：Pi 会在 message_end 之后才询问“是否可重试”，
+                // 带上它才能把这次停顿变成一次自动重试，而不是直接结束本轮。
+                stalledAbortedMessages.add(event.message)
+                const stallSeconds = Math.round(
+                  (input.streamStallTimeoutMs && input.streamStallTimeoutMs > 0
+                    ? input.streamStallTimeoutMs
+                    : DEFAULT_STREAM_STALL_TIMEOUT_MS) / 1000,
+                )
+                // 让 Pi 的重试事件与日志能说明真实原因（否则只会报 "Unknown error"）。
+                ;(event.message as { errorMessage?: string }).errorMessage =
+                  `模型响应停滞超过 ${stallSeconds} 秒，已中断本次请求`
+                Object.assign(converted, {
+                  error: {
+                    message:
+                      `模型响应停滞超过 ${stallSeconds} 秒，已中断本次请求。`
+                      + '服务端在响应头返回后长时间没有任何数据，继续等待只会让同一份上下文被反复重算。',
+                    errorType: 'service_error',
+                  },
+                })
+                stallAbortedAt = undefined
+              }
               const shouldDeferNativeOverflow = isAssistant
                 && shouldDeferPiOverflowTerminalMessage(event.message as AssistantMessage, model.contextWindow)
               const shouldDeferAssistantTerminal = isAssistant && (
-                (event.message as AssistantMessage).stopReason === 'error' || shouldDeferNativeOverflow
+                (event.message as AssistantMessage).stopReason === 'error'
+                || shouldDeferNativeOverflow
+                // 停滞中断会立即重试：先把失败帧压住，重试成功后由新帧原地替换，
+                // 避免界面先闪一条失败提示、再出现完整回答。
+                || (event.message as AssistantMessage).stopReason === 'aborted'
+                  && stalledAbortedMessages.has(event.message)
               )
               if (shouldDeferAssistantTerminal && converted?.type === 'assistant' && assistantUuid) {
                 // Native retry 会丢弃该失败 assistant；不应消耗 Proma 的 turn/budget 配额。

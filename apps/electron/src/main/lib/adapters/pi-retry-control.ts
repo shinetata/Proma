@@ -74,6 +74,22 @@ export interface PromaRetryClassifierOptions {
    * 应由 Pi 在同一 transcript 上原地重试；同一条失败消息可能被询问多次，实现需幂等。
    */
   recoverThinkingSignature?: (failedMessage: object) => boolean
+  /**
+   * 流停滞被看门狗中断时调用。Pi 侧这类请求只是 `stopReason: 'aborted'`，默认不会重试；
+   * 返回 true 表示调用方希望它在同一 transcript 上重试一次（例如网关把请求路由到了
+   * 一个没有命中提示缓存的上游）。实现需幂等，并且必须自行限次。
+   */
+  recoverStalledStream?: (failedMessage: object) => boolean
+  /**
+   * 每次遇到失败消息时调用，用于会话级健康检测（连续失败、缓存持续失效）。
+   * 返回停止说明表示不应再自动重试。调用方需自行按消息对象去重。
+   */
+  onFailure?: (failedMessage: object) => { message: string } | undefined
+  /**
+   * 当前是否应停止自动重试。与 `onFailure` 分离：失败计数可能已在别处（如 message_end）
+   * 记录过，但每次重试判定仍需要按当前状态收敛，不能因为“已记录过”就放行。
+   */
+  shouldStopRetrying?: () => boolean
 }
 
 /**
@@ -133,10 +149,23 @@ export function installPromaRetryClassifier(session: unknown, options: PromaRetr
 
     const classifiable = message as PiRetryClassifiableMessage
     const errorMessage = typeof classifiable.errorMessage === 'string' ? classifiable.errorMessage : undefined
+    // 看门狗中断的流在 Pi 侧没有错误文本，需要在 errorMessage 判定之前放行。
+    if (classifiable.stopReason === 'aborted'
+      && options.recoverStalledStream
+      && options.recoverStalledStream(message)) {
+      return true
+    }
     if (classifiable.stopReason !== 'error' || !errorMessage) return piRetryable
 
     if (options.recoverThinkingSignature && isThinkingSignatureError(errorMessage) && options.recoverThinkingSignature(message)) {
       return true
+    }
+    // 会话级健康检测：连续失败或缓存持续失效时不再重试，避免重发同一份完整上下文。
+    if (options.onFailure && options.onFailure(message)) {
+      return false
+    }
+    if (options.shouldStopRetrying?.()) {
+      return false
     }
     return classifyModelFailure(errorMessage, piRetryable).retryable
   }

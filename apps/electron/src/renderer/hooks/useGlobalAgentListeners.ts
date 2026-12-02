@@ -265,6 +265,15 @@ function payloadToLegacyEvents(payload: AgentStreamPayload): AgentEvent[] {
       case 'context_window':
         // main 进程从 SDK result 拿到的真实 contextWindow，转成 usage_update 让 atom 合并到 streamState
         return [{ type: 'usage_update', usage: { contextWindow: evt.contextWindow } }]
+      case 'session_usage':
+        // 每次模型请求后的实时成本与缓存连击；只是展示与提示，不参与上下文占用计算。
+        return [{
+          type: 'usage_update',
+          usage: {
+            runCostUsd: evt.runCostUsd,
+            consecutiveCacheMisses: evt.consecutiveCacheMisses,
+          },
+        }]
       case 'run_resumed':
         return [{ type: 'run_resumed' }]
       case 'retry': {

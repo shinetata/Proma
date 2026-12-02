@@ -186,6 +186,8 @@ function handleQueryStart(request: RuntimeRequest): void {
     onContextWindow: (contextWindow: number) => sendCallback(active, 'context_window', { contextWindow }),
     onRetry: (update: unknown) => sendCallback(active, 'retry', { update }),
     onSkillActivated: (activations: unknown, userMessageUuid: string) => sendCallback(active, 'skill_activated', { activations, userMessageUuid }),
+    // 用量快照是纯数据；跨进程只能走回调事件，不能直接传函数。
+    onSessionUsage: (usage: unknown) => sendCallback(active, 'session_usage', { usage }),
     onCodexOAuthCredentialsRefreshed: (credentials: unknown) => requestParent(
       AGENT_RUNTIME_METHODS.CAPABILITY_CODEX_OAUTH_REFRESHED,
       { queryId, sessionId, credentials },

@@ -33,6 +33,8 @@ const WARNING_RATIO = 0.80
 const HOVER_CLOSE_DELAY = 150
 /** 手动压缩二次确认后自动重置确认态的超时（ms），与归档按钮一致 */
 const CONFIRM_RESET_DELAY = 3000
+/** 连续缓存未命中达到该次数时在面板内提示，与停止阈值（3）保持一档之遥。 */
+const CACHE_MISS_NOTICE_THRESHOLD = 2
 const UNSUPPORTED_PLAN_QUOTA_MESSAGE = '当前渠道不支持订阅 Plan 额度查询'
 
 interface ContextUsageBadgeProps {
@@ -41,6 +43,10 @@ interface ContextUsageBadgeProps {
   cacheReadTokens?: number
   cacheCreationTokens?: number
   costUsd?: number
+  /** 本轮累计花费（美元），来自 main 侧每次模型请求后的累加。 */
+  runCostUsd?: number
+  /** 当前连续全量缓存未命中次数。 */
+  consecutiveCacheMisses?: number
   contextWindow?: number
   /** 当前上下文 token 是否为 Pi 手动压缩后的预估值 */
   isEstimated?: boolean
@@ -163,6 +169,8 @@ export function ContextUsageBadge({
   outputTokens,
   cacheReadTokens,
   cacheCreationTokens,
+  runCostUsd,
+  consecutiveCacheMisses,
   contextWindow,
   isEstimated,
   isCompacting,
@@ -178,6 +186,8 @@ export function ContextUsageBadge({
   const displayOutputTokens = sessionId ? sessionStreamState.outputTokens : outputTokens
   const displayCacheReadTokens = sessionId ? sessionStreamState.cacheReadTokens : cacheReadTokens
   const displayCacheCreationTokens = sessionId ? sessionStreamState.cacheCreationTokens : cacheCreationTokens
+  const displayRunCostUsd = sessionId ? sessionStreamState.runCostUsd : runCostUsd
+  const displayCacheMisses = sessionId ? sessionStreamState.consecutiveCacheMisses : consecutiveCacheMisses
   const displayContextWindow = sessionId ? sessionStreamState.contextWindow : contextWindow
   const displayIsEstimated = sessionId
     ? sessionStreamState.contextUsageIsEstimated === true
@@ -300,6 +310,10 @@ export function ContextUsageBadge({
     ? displayTokens / compactThreshold >= WARNING_RATIO
     : false
 
+  // 服务端缓存连续失效时优先用更强的颜色：此时每一轮都在按全价重算上下文，
+  // 比“上下文快满了”更紧急。
+  const isCacheMissWarning = (displayCacheMisses ?? 0) >= CACHE_MISS_NOTICE_THRESHOLD
+
   const ratio = displayWindow ? displayTokens / displayWindow : 0
 
   const percent = displayWindow
@@ -321,7 +335,9 @@ export function ContextUsageBadge({
           size="icon"
           className={cn(
             inputToolbarButtonClass,
-            isWarning ? 'text-amber-600 dark:text-amber-400' : 'text-foreground/60 hover:text-foreground',
+            isCacheMissWarning
+              ? 'text-destructive hover:text-destructive'
+              : isWarning ? 'text-amber-600 dark:text-amber-400' : 'text-foreground/60 hover:text-foreground',
           )}
           onMouseEnter={() => {
             cancelClose()
@@ -360,6 +376,18 @@ export function ContextUsageBadge({
               {displayOutput ? <DetailRow label="输出" value={displayOutput.toLocaleString()} /> : null}
               {displayCacheCreation ? <DetailRow label="缓存写入" value={displayCacheCreation.toLocaleString()} /> : null}
               {displayCacheRead ? <DetailRow label="缓存读取" value={displayCacheRead.toLocaleString()} /> : null}
+              {displayRunCostUsd != null && displayRunCostUsd > 0 ? (
+                <DetailRow
+                  label="本轮花费"
+                  value={`$${displayRunCostUsd.toFixed(2)}`}
+                  emphasized
+                />
+              ) : null}
+              {displayCacheMisses != null && displayCacheMisses >= CACHE_MISS_NOTICE_THRESHOLD ? (
+                <div className="text-[11px] leading-snug text-amber-600 dark:text-amber-400">
+                  服务端缓存已连续 {displayCacheMisses} 次未命中，每次都在按全价重算整个上下文。
+                </div>
+              ) : null}
 
               {displayWindow ? (
                 <>

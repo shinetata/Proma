@@ -100,6 +100,13 @@ export interface AgentStreamState {
   cacheCreationTokens?: number
   /** 费用（美元） */
   costUsd?: number
+  /**
+   * 本轮累计花费（美元），main 侧每次模型请求后累加。
+   * 与 `costUsd` 不同：后者是 SDK result 的整轮汇总，只在结束时到达。
+   */
+  runCostUsd?: number
+  /** 当前连续“全量缓存未命中”次数，用于提示服务端缓存持续失效。 */
+  consecutiveCacheMisses?: number
   /** 模型上下文窗口大小 */
   contextWindow?: number
   /** 当前上下文 token 是 Pi 手动压缩后的预估值 */
@@ -359,6 +366,8 @@ export type AgentViewStreamState = Pick<
   | 'outputTokens'
   | 'cacheReadTokens'
   | 'cacheCreationTokens'
+  | 'runCostUsd'
+  | 'consecutiveCacheMisses'
   | 'contextWindow'
   | 'contextUsageIsEstimated'
   | 'isCompacting'
@@ -376,6 +385,8 @@ export function areAgentViewStreamStatesEqual(
     && previous.outputTokens === next.outputTokens
     && previous.cacheReadTokens === next.cacheReadTokens
     && previous.cacheCreationTokens === next.cacheCreationTokens
+    && previous.runCostUsd === next.runCostUsd
+    && previous.consecutiveCacheMisses === next.consecutiveCacheMisses
     && previous.contextWindow === next.contextWindow
     && previous.contextUsageIsEstimated === next.contextUsageIsEstimated
     && previous.isCompacting === next.isCompacting
@@ -1300,6 +1311,10 @@ export function applyAgentEvent(
         ...(event.usage.cacheReadTokens != null && { cacheReadTokens: event.usage.cacheReadTokens }),
         ...(event.usage.cacheCreationTokens != null && { cacheCreationTokens: event.usage.cacheCreationTokens }),
         ...(event.usage.costUsd != null && { costUsd: event.usage.costUsd }),
+        ...(event.usage.runCostUsd != null && { runCostUsd: event.usage.runCostUsd }),
+        ...(event.usage.consecutiveCacheMisses != null && {
+          consecutiveCacheMisses: event.usage.consecutiveCacheMisses,
+        }),
         // contextWindow 取 max：本分支同时承载「流式 assistant 消息按模型名推断的窗口」
         // 与「后端从 SDK result 透传的真实窗口（context_window 事件）」两个来源。
         // 模型窗口在同一会话内不会缩小，取更大值可兼顾两类端点——既不会让推断偏小的
@@ -1483,6 +1498,10 @@ export interface AgentContextStatus {
   cacheReadTokens?: number
   cacheCreationTokens?: number
   costUsd?: number
+  /** 本轮累计花费（美元），由 main 侧每次模型请求后累加，流式过程中实时可用。 */
+  runCostUsd?: number
+  /** 当前连续全量缓存未命中次数。 */
+  consecutiveCacheMisses?: number
   contextWindow?: number
   /** 当前上下文 token 是否为 Pi 手动压缩后的预估值 */
   contextUsageIsEstimated?: boolean
@@ -1500,6 +1519,8 @@ export const agentContextStatusAtom = atom<AgentContextStatus>((get) => {
     cacheReadTokens: state?.cacheReadTokens,
     cacheCreationTokens: state?.cacheCreationTokens,
     costUsd: state?.costUsd,
+    runCostUsd: state?.runCostUsd,
+    consecutiveCacheMisses: state?.consecutiveCacheMisses,
     contextWindow: state?.contextWindow,
     contextUsageIsEstimated: state?.contextUsageIsEstimated,
   }

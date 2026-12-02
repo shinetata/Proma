@@ -1553,6 +1553,19 @@ export class AgentOrchestrator {
         onModelResolved: handleModelResolved,
         onContextWindow: handleContextWindow,
         retryRunStartedAt: streamStartedAt,
+        // 会话实时成本：每次模型请求返回后透传本轮累计花费与缓存未命中连击。
+        // 这两个值直接来自 provider 实际回报，renderer 只做展示与异常提示，不再重算。
+        onSessionUsage: (usage) => {
+          this.eventBus.emit(sessionId, {
+            kind: 'proma_event',
+            event: {
+              type: 'session_usage',
+              runCostUsd: usage.runCostUsd,
+              requestCostUsd: usage.costUsd,
+              consecutiveCacheMisses: usage.consecutiveCacheMisses,
+            },
+          })
+        },
         onRetry: (retry) => {
           this.eventBus.emit(sessionId, { kind: 'proma_event', event: { type: 'retry', ...retry } })
         },
@@ -1882,6 +1895,17 @@ export class AgentOrchestrator {
             // Turn 结束时：持久化累积消息
             if (msg.type === 'result') {
               capturedResultSubtype = (msg as { subtype?: string }).subtype
+              // 会话累计成本：把本轮 result 的费用叠加到会话元数据。
+              // 恢复重跑会产生多个 result，每次都确实产生了新的计费，所以累加而不是覆盖。
+              const resultCostUsd = (msg as { total_cost_usd?: number }).total_cost_usd
+              if (typeof resultCostUsd === 'number' && Number.isFinite(resultCostUsd) && resultCostUsd > 0) {
+                try {
+                  const previousCost = getAgentSessionMeta(sessionId)?.totalCostUsd ?? 0
+                  updateAgentSessionMeta(sessionId, { totalCostUsd: previousCost + resultCostUsd })
+                } catch {
+                  // 会话可能已被删除；成本记录失败不应影响运行结果。
+                }
+              }
               // Pi result 的 errors[] 携带真实错误原因，透传到前端展示具体错误。
               const rawResultErrors = (msg as { errors?: unknown }).errors
               capturedResultErrors = Array.isArray(rawResultErrors)

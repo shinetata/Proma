@@ -102,6 +102,27 @@ describe('installPromaRetryClassifier', () => {
     expect(host.isRetryable({ stopReason: 'error', errorMessage: '400 Bad Request: invalid tool schema' })).toBe(false)
     expect(called).toBe(false)
   })
+
+  test('Given 看门狗中断的 aborted 消息且调用方允许恢复 Then 原地重试一次', () => {
+    const host = createClassifierHost(false)
+    const failed = { stopReason: 'aborted' }
+    installPromaRetryClassifier(host.session, {
+      recoverStalledStream: (message) => message === failed,
+    })
+
+    expect(host.isRetryable(failed)).toBe(true)
+    expect(host.isRetryable({ stopReason: 'aborted' })).toBe(false)
+  })
+
+  test('Given 未传停滞恢复回调 Then aborted 保持 Pi 原判定', () => {
+    const host = createClassifierHost(true)
+    installPromaRetryClassifier(host.session)
+    expect(host.isRetryable({ stopReason: 'aborted' })).toBe(true)
+
+    const noRetry = createClassifierHost(false)
+    installPromaRetryClassifier(noRetry.session)
+    expect(noRetry.isRetryable({ stopReason: 'aborted' })).toBe(false)
+  })
 })
 
 describe('classifyPiRetryReason', () => {

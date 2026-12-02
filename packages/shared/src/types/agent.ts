@@ -526,6 +526,15 @@ export interface AgentEventUsage {
   cacheCreationTokens?: number
   costUsd?: number
   contextWindow?: number
+  /**
+   * 本轮（一次 query）累计花费（美元）。
+   *
+   * 与 `costUsd` 的区别：`costUsd` 是 SDK result 提供的整轮汇总，只在结束时到达一次；
+   * `runCostUsd` 由 main 侧每次模型请求后累加，用于流式过程中实时展示花费。
+   */
+  runCostUsd?: number
+  /** 当前连续“全量缓存未命中”次数，用于提示服务端缓存持续失效。 */
+  consecutiveCacheMisses?: number
 }
 
 /** SDK 子任务 / SubAgent 用量统计 */
@@ -692,6 +701,11 @@ export type PromaEvent =
   | { type: 'retry'; status: 'starting' | 'attempt' | 'cleared' | 'failed' | 'cancelled'; attempt?: number; maxAttempts?: number; delaySeconds?: number; reason?: string; reasonKind?: RetryReasonKind; attemptData?: RetryAttempt; runStartedAt?: number; scheduledAt?: number; totalAttempt?: number; maxTotalAttempts?: number; error?: TypedError }
   | { type: 'model_resolved'; model: string }
   | { type: 'context_window'; contextWindow: number }
+  /**
+   * 会话实时成本与缓存健康。每次模型请求返回后发送一次，
+   * 用于在流式过程中显示累计花费、在服务端缓存持续失效时提示用户。
+   */
+  | { type: 'session_usage'; runCostUsd: number; requestCostUsd: number; consecutiveCacheMisses: number }
   | { type: 'permission_mode_changed'; mode: PromaPermissionMode }
   | { type: 'title_updated'; title: string }
   | { type: 'external_run_started'; source: AgentExternalRunSource; sessionId: string; title?: string; workspaceId?: string; modelId?: string; startedAt: number; runGeneration?: number; session?: AgentSessionMeta; userMessage?: string; userMessageUuid?: string }
@@ -933,6 +947,13 @@ export interface AgentSessionMeta {
   delegationDepth?: number
   /** 委派目标摘要，便于 UI 展示和追溯 */
   delegationGoal?: string
+  /**
+   * 会话累计花费（美元），跨轮次累加。
+   *
+   * 由主进程在每次模型请求后累加并持久化，重启后仍可读取；
+   * 供会话头部实时成本展示与单会话预算上限判定使用。
+   */
+  totalCostUsd?: number
   /** 创建时间戳 */
   createdAt: number
   /**

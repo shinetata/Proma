@@ -13,6 +13,7 @@ import {
 import type { PermissionResult, CanUseToolOptions } from '../agent-permission-service'
 import { AgentRuntimeClient } from '../agent-runtime-client'
 import type { PiAgentQueryOptions } from './pi-agent-adapter'
+import { serializeQueryInput } from './pi-query-serialization'
 
 type PendingQuery = {
   queryId: string
@@ -312,40 +313,12 @@ export class PiUtilityAdapter {
           String(callbackPayload?.userMessageUuid ?? ''),
         )
         break
+      case 'session_usage':
+        if (callbackPayload?.usage && typeof callbackPayload.usage === 'object') {
+          pending.input.onSessionUsage?.(callbackPayload.usage as never)
+        }
+        break
     }
-  }
-}
-
-function serializeQueryInput(input: PiAgentQueryOptions): Record<string, unknown> {
-  const {
-    abortSignal: _abortSignal,
-    canUseTool: _canUseTool,
-    customTools,
-    onSessionId: _onSessionId,
-    onPiEntryBindings: _onPiEntryBindings,
-    onModelResolved: _onModelResolved,
-    onContextWindow: _onContextWindow,
-    onRetry: _onRetry,
-    onSkillActivated: _onSkillActivated,
-    onCodexOAuthCredentialsRefreshed: _onCodexOAuthCredentialsRefreshed,
-    onGithubCopilotOAuthCredentialsRefreshed: _onGithubCopilotOAuthCredentialsRefreshed,
-    onXaiOAuthCredentialsRefreshed: _onXaiOAuthCredentialsRefreshed,
-    ...serializable
-  } = input
-  // query 选项要经 MessagePort 结构化克隆到 runtime 进程；函数会抛
-  // "An object could not be cloned."，这里提前给出可定位的错误。
-  for (const [key, value] of Object.entries(serializable)) {
-    if (typeof value === 'function') {
-      throw new Error(`Pi query 选项包含不可序列化的函数: ${key}；请改为传纯数据并在 runtime 进程内解析`)
-    }
-  }
-  const serializedCustomTools = (customTools ?? []).map((tool) => {
-    const { execute: _execute, ...descriptor } = tool as unknown as Record<string, unknown>
-    return descriptor
-  })
-  return {
-    ...serializable,
-    ...(serializedCustomTools.length > 0 ? { customTools: serializedCustomTools } : {}),
   }
 }
 
