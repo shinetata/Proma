@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, jest, test } from 'bun:test'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
 import { DEFAULT_STREAM_STALL_TIMEOUT_MS, installStreamStallWatchdog } from './pi-stream-watchdog'
 
@@ -85,7 +85,29 @@ describe('installStreamStallWatchdog', () => {
     watchdog.dispose()
   })
 
-  test('Given 未指定阈值 Then 使用默认值', () => {
-    expect(DEFAULT_STREAM_STALL_TIMEOUT_MS).toBe(120_000)
+  test('Given 未指定阈值 Then 使用 300s 默认值', () => {
+    expect(DEFAULT_STREAM_STALL_TIMEOUT_MS).toBe(300_000)
+  })
+
+  test('Given 默认阈值边界 Then 299.999s 不触发、满 300s 才触发', () => {
+    jest.useFakeTimers()
+    try {
+      const stream = createAssistantMessageEventStream()
+      let stalls = 0
+      const watchdog = installStreamStallWatchdog(stream, {
+        onStall: () => { stalls += 1 },
+      })
+
+      jest.advanceTimersByTime(DEFAULT_STREAM_STALL_TIMEOUT_MS - 1)
+      expect(stalls).toBe(0)
+      expect(watchdog.stalled).toBe(false)
+
+      jest.advanceTimersByTime(1)
+      expect(stalls).toBe(1)
+      expect(watchdog.stalled).toBe(true)
+      watchdog.dispose()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })

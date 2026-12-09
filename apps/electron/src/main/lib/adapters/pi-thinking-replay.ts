@@ -7,6 +7,8 @@
  * `upstream http 400`，导致 Proma 侧无法按具体错误码分流。
  *
  * 因此这里在**发给上游之前**就按轮次边界剥掉不该回传的思考块，让请求本身不触发 400。
+ * 每次请求还会比较 system 段哈希：一旦 system 发生变化，同一个请求内立即剥离全部带签名
+ * 思考块（包括当前轮），因为它们的签名已经绑定在旧前缀上。
  * 已经收到 400 时有两条补救路径：
  * - 上游明确报签名错误：Pi 原生重试在同一 transcript 上原地重试，重试前剥掉出错时点之前的
  *   全部带签名思考块（见 `prepareThinkingSignatureRecovery`），已完成的工具结果都保留；
@@ -26,6 +28,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { isOfficialAnthropicMessagesBaseUrl } from './pi-prompt-cache-retention'
 
 /** 思考块重放模式；`legacy` 表示完全不干预（排查问题时用）。 */
 export type ThinkingReplayMode = 'legacy' | 'turn' | 'none'
@@ -55,6 +58,11 @@ export interface ThinkingReplayState {
   mode: ThinkingReplayMode
   fingerprints: ThinkingReplayFingerprint[]
   signatureRecovery: ThinkingSignatureRecoveryState
+  /**
+   * 上一次请求的 system 段哈希。system 一旦变化，历史思考块绑定的前缀就已失效，
+   * 必须在同一个请求内全部剥离，不能等上游 400 再补救。
+   */
+  lastSystemHash?: string
 }
 
 /** `prepareThinkingSignatureRecovery` 的判定结果。 */
@@ -111,6 +119,33 @@ export function resolveThinkingReplayMode(
   const value = raw?.trim().toLowerCase()
   if (value === 'legacy' || value === 'turn' || value === 'none') return value
   return undefined
+}
+
+/**
+ * 按端点决定默认重放模式。
+ *
+ * 2026-12-07 对 Memtensor（new-api → AWS Bedrock）真机验证：
+ * - 首次请求携带 `thinking.block_binding.prefix_mismatch_behavior = "drop_block"` 与
+ *   `thinking-binding-controls-2026-08-01` beta 返回 200，字段本身被接受；
+ * - 但改变 `system` 后回放旧思考块仍返回 400（仅 header、body 双写、加发
+ *   mid-conversation beta、流式请求都一样），说明网关没有把该字段转给上游；
+ * - 去掉思考块后，普通对话与工具循环续接都稳定 200。
+ *
+ * 因此非官方 Anthropic Messages 端点的 Claude 模型默认用 `none`：不向任何请求回传
+ * 带签名的历史思考块。官方端点仍按轮次边界重放（`turn`），保留推理上下文。
+ * `PROMA_THINKING_REPLAY_MODE` 可显式覆盖该判断。
+ */
+export function resolveDefaultThinkingReplayMode(
+  provider: string | undefined,
+  api: string | undefined,
+  baseUrl: string | undefined,
+  modelId: string | undefined,
+): ThinkingReplayMode {
+  if (api !== 'anthropic-messages') return 'turn'
+  if (!isClaudeFamilyModelId(modelId)) return 'turn'
+  // 只对用户自建的 Anthropic 兼容渠道收紧；官方 provider 与其他协议保持轮次重放。
+  if (provider !== 'anthropic-compatible') return 'turn'
+  return isOfficialAnthropicMessagesBaseUrl(baseUrl) ? 'turn' : 'none'
 }
 
 /**
@@ -216,6 +251,49 @@ export function applyThinkingReplayPolicy<T extends ReplayMessageShape>(
 
 function hashOf(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 16)
+}
+
+/** 只对 system 段取哈希，避免每次请求都为整段对话付一次序列化开销。 */
+function buildSystemHash(messages: readonly ReplayMessageShape[]): string {
+  const systemText = messages
+    .filter((message) => message?.role === 'system')
+    .map(systemTextOf)
+    .join('\0')
+  return hashOf(systemText)
+}
+
+/**
+ * 在同一个请求内处理 system 段漂移。
+ *
+ * 思考块签名绑定 top-level `system` 与之前的全部消息，system 一旦变化，所有已回传的带签名
+ * 思考块都会失配。默认策略是上游直接 400；这里在请求发出前就剥离**全部**带签名思考块
+ * （包括当前轮），让本次请求本身不会触发签名校验错误。
+ *
+ * 首次请求没有可比较的基准，只记录哈希；未变化或没有可剥离的块时返回入参本身。
+ * 与 {@link applyThinkingReplayPolicy} 一样只在 Anthropic Messages 协议下生效，
+ * legacy 排查模式不干预。
+ */
+export function applySystemDriftThinkingPolicy<T extends ReplayMessageShape>(
+  messages: T[],
+  state: ThinkingReplayState,
+  options: { supported: boolean },
+): T[] {
+  if (!options.supported || state.mode === 'legacy') return messages
+
+  const systemHash = buildSystemHash(messages)
+  const previousSystemHash = state.lastSystemHash
+  state.lastSystemHash = systemHash
+  if (previousSystemHash === undefined || previousSystemHash === systemHash) return messages
+
+  let changed = false
+  const next = messages.map((message) => {
+    const stripped = stripSignedThinkingBlocks(message)
+    if (!stripped) return message
+    changed = true
+    return stripped
+  })
+
+  return changed ? next : messages
 }
 
 /** system 段文本：`content` 字符串 + 命名段的可序列化形态。 */

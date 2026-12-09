@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  applySystemDriftThinkingPolicy,
   applyThinkingReplayPolicy,
   createThinkingReplayState,
   MAX_THINKING_SIGNATURE_RECOVERIES,
   prepareThinkingSignatureRecovery,
+  resolveDefaultThinkingReplayMode,
 } from './pi-thinking-replay'
 
 interface TestMessage {
@@ -104,5 +106,127 @@ describe('applyThinkingReplayPolicy', () => {
     prepareThinkingSignatureRecovery(state, {}, { supported: true, now: 100 })
 
     expect(applyThinkingReplayPolicy(messages, state, { supported: false })).toBe(messages)
+  })
+
+  test('Given none 模式（第三方 Claude 默认）Then 剥离全部带签名思考块，保留工具调用', () => {
+    const result = applyThinkingReplayPolicy(messages, createThinkingReplayState('none'), { supported: true })
+
+    expect(thinkingCount(result[1])).toBe(0)
+    expect(thinkingCount(result[4])).toBe(0)
+    expect(thinkingCount(result[6])).toBe(0)
+    expect((result[6]?.content as Array<{ type: string }>).map((block) => block.type)).toEqual(['toolCall'])
+    expect(result[5]).toBe(messages[5])
+  })
+})
+
+describe('applySystemDriftThinkingPolicy', () => {
+  function system(text: string): TestMessage {
+    return { role: 'system', content: text }
+  }
+
+  test('Given 首次请求 Then 只记录 system 哈希，不改写消息', () => {
+    const state = createThinkingReplayState()
+    const messages = [system('system A'), assistant(2, 'sig-1')]
+
+    expect(applySystemDriftThinkingPolicy(messages, state, { supported: true })).toBe(messages)
+    expect(state.lastSystemHash).toBeString()
+  })
+
+  test('Given system 未变化 Then 保留当前轮与历史思考块', () => {
+    const state = createThinkingReplayState()
+    applySystemDriftThinkingPolicy([system('system A'), assistant(2, 'sig-1')], state, { supported: true })
+    const messages = [
+      system('system A'),
+      assistant(2, 'sig-1'),
+      { role: 'user', timestamp: 3, content: '继续' },
+      assistant(4, 'sig-2'),
+    ]
+
+    expect(applySystemDriftThinkingPolicy(messages, state, { supported: true })).toBe(messages)
+  })
+
+  test('Given system 变化 Then 同一请求内剥离全部带签名思考块，包括当前轮', () => {
+    const state = createThinkingReplayState()
+    applySystemDriftThinkingPolicy([system('system A'), assistant(2, 'sig-1')], state, { supported: true })
+    const messages = [
+      system('system B'),
+      { role: 'user', timestamp: 1, content: '你好' },
+      assistant(2, 'sig-1'),
+      { role: 'user', timestamp: 3, content: '继续' },
+      assistant(4, 'sig-2'),
+      assistant(6),
+    ]
+
+    const result = applySystemDriftThinkingPolicy(messages, state, { supported: true })
+
+    expect(thinkingCount(result[2])).toBe(0)
+    expect(thinkingCount(result[4])).toBe(0)
+    // 无签名的思考块上游不校验，保留。
+    expect(thinkingCount(result[5])).toBe(1)
+    // 工具调用保留，同一 transcript 可以继续。
+    expect((result[2]?.content as Array<{ type: string }>).map((block) => block.type)).toEqual(['toolCall'])
+  })
+
+  test('Given system 变化但没有带签名思考块 Then 返回原数组引用', () => {
+    const state = createThinkingReplayState()
+    applySystemDriftThinkingPolicy([system('system A')], state, { supported: true })
+    const messages = [system('system B'), assistant(2)]
+
+    expect(applySystemDriftThinkingPolicy(messages, state, { supported: true })).toBe(messages)
+  })
+
+  test('Given 协议不校验签名或 legacy 模式 Then 不记录、不改写', () => {
+    const unsupported = createThinkingReplayState()
+    const messages = [system('system A'), assistant(2, 'sig-1')]
+    expect(applySystemDriftThinkingPolicy(messages, unsupported, { supported: false })).toBe(messages)
+    expect(unsupported.lastSystemHash).toBeUndefined()
+
+    const legacy = createThinkingReplayState('legacy')
+    expect(applySystemDriftThinkingPolicy(messages, legacy, { supported: true })).toBe(messages)
+    expect(legacy.lastSystemHash).toBeUndefined()
+  })
+})
+
+describe('resolveDefaultThinkingReplayMode', () => {
+  test('Given 官方 Anthropic 端点 Then 按轮次重放，保留当前轮推理', () => {
+    expect(resolveDefaultThinkingReplayMode(
+      'anthropic-compatible',
+      'anthropic-messages',
+      'https://api.anthropic.com',
+      'claude-opus-5-5',
+    )).toBe('turn')
+  })
+
+  test('Given 第三方 Anthropic 兼容端点 Then 不回传签名思考块', () => {
+    // 真机验证：Memtensor 网关接受 block_binding 字段但不转发给上游，
+    // 前缀漂移仍会 400；去掉思考块后普通对话与工具循环都稳定 200。
+    expect(resolveDefaultThinkingReplayMode(
+      'anthropic-compatible',
+      'anthropic-messages',
+      'https://api-int.memtensor.cn/v1/messages',
+      'claude-opus-5-5',
+    )).toBe('none')
+  })
+
+  test('Given 非 Claude 模型或非 Anthropic 协议 Then 保持轮次策略', () => {
+    expect(resolveDefaultThinkingReplayMode(
+      'anthropic-compatible',
+      'anthropic-messages',
+      'https://api-int.memtensor.cn/v1/messages',
+      'deepseek-v4.1-flash-1017',
+    )).toBe('turn')
+    expect(resolveDefaultThinkingReplayMode(
+      'anthropic-compatible',
+      'openai-completions',
+      'https://api.openai.com/v1',
+      'claude-opus-5-5',
+    )).toBe('turn')
+    // 官方 provider 不受影响。
+    expect(resolveDefaultThinkingReplayMode(
+      'anthropic',
+      'anthropic-messages',
+      'https://api.anthropic.com',
+      'claude-opus-5-5',
+    )).toBe('turn')
   })
 })

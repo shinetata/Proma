@@ -75,6 +75,12 @@ export interface PromaRetryClassifierOptions {
    */
   recoverThinkingSignature?: (failedMessage: object) => boolean
   /**
+   * 上游 400 拒绝 `thinking.block_binding` 或 thinking-binding beta 时调用。
+   * 实现应关闭后续注入并返回 true，让 Pi 在同一 transcript 上去掉字段后重试一次；
+   * 实现需幂等，同一条失败消息可能被询问多次。
+   */
+  recoverThinkingBinding?: (failedMessage: object, errorMessage: string) => boolean
+  /**
    * 流停滞被看门狗中断时调用。Pi 侧这类请求只是 `stopReason: 'aborted'`，默认不会重试；
    * 返回 true 表示调用方希望它在同一 transcript 上重试一次（例如网关把请求路由到了
    * 一个没有命中提示缓存的上游）。实现需幂等，并且必须自行限次。
@@ -158,6 +164,10 @@ export function installPromaRetryClassifier(session: unknown, options: PromaRetr
     if (classifiable.stopReason !== 'error' || !errorMessage) return piRetryable
 
     if (options.recoverThinkingSignature && isThinkingSignatureError(errorMessage) && options.recoverThinkingSignature(message)) {
+      return true
+    }
+    // 上游拒绝 thinking.block_binding / beta 时关闭注入并原地重试，对齐 Claude Code 的字段降级。
+    if (options.recoverThinkingBinding && options.recoverThinkingBinding(message, errorMessage)) {
       return true
     }
     // 会话级健康检测：连续失败或缓存持续失效时不再重试，避免重发同一份完整上下文。

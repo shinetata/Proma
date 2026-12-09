@@ -18,12 +18,14 @@
 import type { AssistantMessageEventStream } from '@earendil-works/pi-ai'
 
 /**
- * 默认停滞阈值。取 120s：
- * - 实测正常请求的首字时间最长约 3 分钟，但那是"响应头之前"，由 SDK timeout 覆盖；
- * - 响应头之后一旦开始收到事件，正常流不会静默超过这个量级；
- * - 实测挂死样本的耗时都在 212s 以上，120s 足以区分。
+ * 默认停滞阈值。取 300s：
+ * - 该网关（Memtensor/new-api → AWS Bedrock）的正常首字时间可达 2-3 分钟；
+ *   响应头之前的等待由 SDK timeout 覆盖，但响应头之后仍可能有一段较长的静默；
+ * - 实测挂死样本的耗时都在 212s 以上，300s 仍能兜住，又不会误杀正常的慢请求；
+ * - 阈值必须明显大于正常的静默间隔：长思考阶段虽然不产出可见文本，但仍会持续收到
+ *   thinking / ping 事件，不会静默。
  */
-export const DEFAULT_STREAM_STALL_TIMEOUT_MS = 120_000
+export const DEFAULT_STREAM_STALL_TIMEOUT_MS = 300_000
 
 export interface StreamStallWatchdogOptions {
   /** 无事件的静默上限（毫秒）。 */

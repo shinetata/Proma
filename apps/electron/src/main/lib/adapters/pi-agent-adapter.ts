@@ -66,6 +66,13 @@ import { resolveProjectInstructions } from '../project-instruction-resolver'
 import { refreshMemorySystemMessages } from './pi-memory-context'
 import type { AgentMemoryContext } from '../agent-memory'
 import type { ProjectInstructionSource } from '../project-instruction-resolver'
+import {
+  createAnthropicThinkingBindingExtension,
+  createAnthropicThinkingBindingState,
+  recoverAnthropicThinkingBindingRejection,
+  shouldEnableAnthropicThinkingBinding,
+  THINKING_BINDING_BETA,
+} from './pi-anthropic-thinking-binding'
 import { createCodexFastModeExtension, withCodexFastModeServiceTier } from './pi-codex-request-settings'
 import { createDeepSeekReasoningRequestExtension } from './pi-deepseek-reasoning-request-settings'
 import { createGoogleRequestCompatExtension, isOfficialGoogleGenerativeAiBaseUrl } from './pi-google-request-compat'
@@ -73,6 +80,7 @@ import { createOpenAIReasoningRequestExtension } from './pi-openai-reasoning-req
 import { resolvePiPromptCacheRetention } from './pi-prompt-cache-retention'
 import { mergeRuntimeEnv, type AgentRuntimeEnv } from '../agent-runtime-env'
 import {
+  applySystemDriftThinkingPolicy,
   applyThinkingReplayPolicy,
   buildPrefixFingerprint,
   createThinkingReplayState,
@@ -80,6 +88,7 @@ import {
   MAX_THINKING_SIGNATURE_RECOVERIES,
   prepareThinkingSignatureRecovery,
   recordPrefixFingerprint,
+  resolveDefaultThinkingReplayMode,
   resolveThinkingReplayMode,
 } from './pi-thinking-replay'
 import { sanitizePiMessageImageContent, sanitizeToolResultImageContent } from '../image-content-validation'
@@ -1700,6 +1709,9 @@ export class PiAgentAdapter implements AgentProviderAdapter {
             initialSources: input.projectInstructionScope.initialSources,
           })
         : undefined
+      // Anthropic Claude 思考块绑定：第三方中转按严格模式校验前缀，缺少 block_binding
+      // 时历史思考块失配会直接 400。降级状态随本次 query 存在，上游拒绝后本 query 内不再注入。
+      const thinkingBindingState = createAnthropicThinkingBindingState()
       const extensionFactories = [
         ...(projectInstructionScope ? [projectInstructionScope.createExtension()] : []),
         ...(openAIReasoningProfile
@@ -1713,6 +1725,10 @@ export class PiAgentAdapter implements AgentProviderAdapter {
               profile: deepSeekReasoningProfile,
               thinkingLevel: input.thinkingLevel,
             })]
+          : []),
+        // Claude 的思考块签名绑定前缀；补上 block_binding 后前缀失配会丢弃旧块而不是 400。
+        ...(shouldEnableAnthropicThinkingBinding(model.api, input.model)
+          ? [createAnthropicThinkingBindingExtension({ state: thinkingBindingState })]
           : []),
         ...(input.provider === 'openai-codex' && input.codexFastMode
           ? [createCodexFastModeExtension({ fastMode: true })]
@@ -1760,10 +1776,13 @@ export class PiAgentAdapter implements AgentProviderAdapter {
       session.agent.toolExecution = 'sequential'
       // 思考块重放策略：模式在本次建会话时确定且整次 query 不变。
       // 编排层整次重跑时会带上 forceThinkingStrip，本次 query 改用 none 模式。
+      // 非官方 Anthropic 端点默认 none：真机验证确认网关不转发 block_binding，
+      // 回放带签名的历史思考块会因前缀漂移直接 400；官方端点仍按轮次重放。
       const thinkingReplay = createThinkingReplayState(
         input.forceThinkingStrip
           ? 'none'
-          : (resolveThinkingReplayMode() ?? 'turn'),
+          : (resolveThinkingReplayMode()
+              ?? resolveDefaultThinkingReplayMode(input.provider, model.api, input.baseUrl, input.model)),
       )
       // signature 校验只发生在 Anthropic Messages 协议；其他协议剥离会平白丢失推理内容。
       const thinkingReplaySupported = (session.model?.api ?? model.api) === 'anthropic-messages'
@@ -1795,15 +1814,23 @@ export class PiAgentAdapter implements AgentProviderAdapter {
               projectFiles,
             })
           : replayApplied
+        // system 段一旦变化（记忆/项目规则刷新、压缩），历史思考块的签名就已失配；
+        // 在本次请求内全部剥离，不等上游 400 再补救。
+        const stabilizedMessages = applySystemDriftThinkingPolicy(finalMessages, thinkingReplay, {
+          supported: thinkingReplaySupported,
+        })
+        if (stabilizedMessages !== finalMessages) {
+          console.warn(`[Pi SDK] system 段变化，已在本次请求内剥离全部带签名思考块: ${input.sessionId}`)
+        }
         // 指纹要对整段对话做 JSON 序列化，只在会打印诊断的 none 模式下计算，
         // 避免每轮默认路径都为日志付一次全量序列化开销。
         if (thinkingReplay.mode === 'none') {
-          recordPrefixFingerprint(thinkingReplay, buildPrefixFingerprint(finalMessages))
+          recordPrefixFingerprint(thinkingReplay, buildPrefixFingerprint(stabilizedMessages))
           if (thinkingReplay.fingerprints.length >= 2) {
             console.warn(`[Pi SDK] 思考块重放诊断（none 模式）: ${describePrefixDrift(thinkingReplay)}`)
           }
         }
-        return finalMessages
+        return stabilizedMessages
       }
       // Pi 0.86 的 transcript-aware before_agent_start extension 会在下一轮注入动态项目指令。
       if (piAi && input.codexFastMode && input.provider === 'openai-codex' && isCodexFastModeSupportedModel(input.model)) {
@@ -1916,6 +1943,22 @@ export class PiAgentAdapter implements AgentProviderAdapter {
             console.warn(`[Pi SDK] 思考块签名错误的原地重试已用尽，交给编排层处理: ${input.sessionId}`)
           }
           return status === 'started' || status === 'pending'
+        },
+        // 上游不接受 block_binding / beta 时关闭注入并原地重试一次，对齐 Claude Code 的降级。
+        recoverThinkingBinding: (failedMessage, errorMessage) => {
+          const wasDisabled = thinkingBindingState.disabled
+          const shouldRetry = recoverAnthropicThinkingBindingRejection(
+            thinkingBindingState,
+            failedMessage,
+            errorMessage,
+          )
+          if (shouldRetry && !wasDisabled) {
+            console.warn(
+              `[Pi SDK] 上游拒绝 thinking block_binding / ${THINKING_BINDING_BETA}，`
+              + `已关闭注入并原地重试: ${input.sessionId}`,
+            )
+          }
+          return shouldRetry
         },
         onFailure: reportFailureOnce,
         shouldStopRetrying: () => !healthGuard.shouldRetryAfterFailure(),

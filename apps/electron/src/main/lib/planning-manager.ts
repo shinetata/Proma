@@ -37,6 +37,7 @@ import type {
   UpdateTodoInput,
 } from '@proma/shared'
 import { getPlanningDatabasePath } from './config-paths'
+import { PLANNING_PALETTE_V10 } from './planning-palette-v10'
 
 interface SqliteStatement {
   all(params?: Record<string, unknown>): unknown[]
@@ -142,7 +143,7 @@ function withPlanningTransaction<T>(work: () => T): T {
   }
 }
 
-const PLANNING_SCHEMA_VERSION = 9
+const PLANNING_SCHEMA_VERSION = 10
 
 /** EventKit 的内部 locator、marker 与 lastModifiedDate 不属于用户可编辑内容，不能参与双向基线。 */
 export function planningNativeCalendarHash(item: Pick<PlanningNativeExternalItem, 'title' | 'notes' | 'startAt' | 'endAt' | 'allDay'>): string {
@@ -376,6 +377,16 @@ function migrateDatabase(db: SqliteDatabase): void {
         PRAGMA user_version = 9;
       `)
       version = 9
+    }
+    if (version < 10) {
+      // v10 只做分组色板归一化（旧高饱和色 → 柔和色板），不改表结构；
+      // 与商业版共用 planning.db 时必须同步这一步，否则 user_version 会超前于本构建。
+      for (const table of ['planning_groups', 'calendar_groups'] as const) {
+        const update = db.prepare(`UPDATE ${table} SET color=:color WHERE color=:legacy COLLATE NOCASE`)
+        for (const { legacy, color } of PLANNING_PALETTE_V10) update.run({ legacy, color })
+      }
+      db.exec('PRAGMA user_version = 10')
+      version = 10
     }
     db.exec('COMMIT')
   } catch (error) {

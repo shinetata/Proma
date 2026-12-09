@@ -186,3 +186,42 @@ describe('mapPiNativeRetryEvent', () => {
     })
   })
 })
+describe('installPromaRetryClassifier 的 thinking binding 降级', () => {
+  const bindingError = '400 thinking.block_binding: Extra inputs are not permitted'
+
+  test('Given 上游拒绝 block_binding 且调用方已关闭注入 Then 原地重试', () => {
+    const host = createClassifierHost(false)
+    const seen: Array<{ message: unknown; errorMessage: string }> = []
+    installPromaRetryClassifier(host.session, {
+      recoverThinkingBinding: (message, errorMessage) => {
+        seen.push({ message, errorMessage })
+        return true
+      },
+    })
+    const failed = { stopReason: 'error', errorMessage: bindingError }
+
+    expect(host.isRetryable(failed)).toBe(true)
+    expect(seen).toEqual([{ message: failed, errorMessage: bindingError }])
+  })
+
+  test('Given 字段拒绝恢复回调返回 false Then 不重试', () => {
+    const host = createClassifierHost(false)
+    installPromaRetryClassifier(host.session, { recoverThinkingBinding: () => false })
+
+    expect(host.isRetryable({ stopReason: 'error', errorMessage: bindingError })).toBe(false)
+  })
+
+  test('Given 字段拒绝 But 未传回调 Then 保持 400 不可重试，也不触发签名恢复', () => {
+    let signatureRecovered = false
+    const host = createClassifierHost(false)
+    installPromaRetryClassifier(host.session, {
+      recoverThinkingSignature: () => {
+        signatureRecovered = true
+        return true
+      },
+    })
+
+    expect(host.isRetryable({ stopReason: 'error', errorMessage: bindingError })).toBe(false)
+    expect(signatureRecovered).toBe(false)
+  })
+})
