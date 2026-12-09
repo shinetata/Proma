@@ -48,6 +48,21 @@ describe('Pi thinking level resolver', () => {
     )).toBe('xhigh')
   })
 
+  test('Given Memtensor M4 When 读取旧档位或当前会话覆盖 Then 默认 high、off 归 low、max 保持原样', () => {
+    const baseUrl = 'https://api-int.memtensor.cn/v1/messages'
+    const resolve = (level?: 'off' | 'max') => resolvePiThinkingLevel(
+      { agentThinking: { type: 'adaptive' } },
+      level ? { reasoningLevel: level } : undefined,
+      'anthropic-compatible',
+      'MiniMax/MiniMax-M4',
+      undefined,
+      baseUrl,
+    )
+    expect(resolve()).toBe('high')
+    expect(resolve('off')).toBe('low')
+    expect(resolve('max')).toBe('max')
+  })
+
   test('Given GLM-5.3 and a disabled legacy setting When resolving Then keeps lightweight reasoning enabled', () => {
     expect(resolvePiThinkingLevel(
       { agentThinking: { type: 'disabled' }, agentEffort: 'high' },

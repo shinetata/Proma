@@ -15,13 +15,17 @@ import {
   inferCodexAlignedGPT5ContextWindow,
   getGeminiModelCapability,
   getGemini4ModelLeafId,
+  getMemtensorMiniMaxM4CompletionsBaseUrl,
   getQwenModelCapability,
   getQwenModelLeafId,
+  inferReasoningTransport,
   isGpt6AstraFamily,
   isGpt6LunaFamily,
   isGpt6SolFamily,
+  isMiniMaxM4Model,
   isMimoV26Model,
   isReasoningControlUnsupported,
+  MINIMAX_M4_MAX_OUTPUT_TOKENS,
   resolveReasoningCapability,
   resolveReasoningProfile,
   type CodexOAuthCredentials,
@@ -133,7 +137,14 @@ function compilePiReasoningCapabilities(
       return { thinkingLevelMap }
     case 'openai-reasoning-effort':
       return {
-        compat: { supportsReasoningEffort: true },
+        compat: {
+          supportsReasoningEffort: true,
+          ...(profile?.id === 'minimax-m4' ? {
+            supportsStore: false,
+            supportsDeveloperRole: false,
+            maxTokensField: 'max_tokens',
+          } : {}),
+        },
         thinkingLevelMap,
       }
     case 'zai-thinking-effort':
@@ -595,8 +606,10 @@ function normalizePiApi(provider: ProviderType): Api {
   }
 }
 
-export function resolvePiApi(provider: ProviderType): Api {
-  return normalizePiApi(provider)
+export function resolvePiApi(provider: ProviderType, modelId?: string, baseUrl?: string): Api {
+  return provider === 'anthropic-compatible' && inferReasoningTransport(provider, modelId, baseUrl) === 'openai-completions'
+    ? 'openai-completions'
+    : normalizePiApi(provider)
 }
 
 function candidatePiProviders(provider: ProviderType): KnownProvider[] {
@@ -764,22 +777,24 @@ function isQwenTokenPlanThinkingUnsupported(provider: ProviderType, modelId: str
 export async function resolvePiReasoningCapability(
   provider: ProviderType,
   modelId: string | undefined,
+  baseUrl?: string,
 ): Promise<ReasoningCapability | undefined> {
   const resolvedModelId = stripLegacyAgentSdkContextSuffix(modelId)
+  const api = resolvePiApi(provider, resolvedModelId, baseUrl)
   if (isQwenTokenPlanThinkingUnsupported(provider, resolvedModelId)) return undefined
   const catalogModel = resolvedModelId
     ? await findPiCatalogModel(provider, resolvedModelId)
     : undefined
   const transport = provider === 'openai-codex' || provider === 'xai'
     ? 'openai-responses'
-    : toReasoningTransport(resolvePiApi(provider))
+    : toReasoningTransport(api)
   const profile = resolveReasoningProfile({
     modelId: resolvedModelId,
     transport,
     provider,
   })
   // Gemini 4 的推理能力按协议决定，不采用跨 provider 命中的 catalog 条目（见 resolveGemini4PiModelSpec）。
-  const gemini4Spec = resolveGemini4PiModelSpec(resolvePiApi(provider), resolvedModelId)
+  const gemini4Spec = resolveGemini4PiModelSpec(api, resolvedModelId)
   const catalogReasoning = gemini4Spec?.reasoning !== undefined
     ? { reasoning: gemini4Spec.reasoning, thinkingLevelMap: gemini4Spec.thinkingLevelMap }
     : catalogModel && {
@@ -795,7 +810,8 @@ export async function resolvePiReasoningCapability(
 async function resolvePiModelDefaults(input: PiAgentQueryOptions): Promise<PiModelDefaults> {
   const catalogModel = input.model ? await findPiCatalogModel(input.provider, input.model) : undefined
   const codexAlignedCapabilities = getCodexAlignedGPT5Capabilities(input.model)
-  const api = resolvePiApi(input.provider)
+  const api = resolvePiApi(input.provider, input.model, input.baseUrl)
+  const miniMaxM4 = api === 'openai-completions' && isMiniMaxM4Model(input.model)
   const qwenCapability = getQwenModelCapability(input.model)
   const providerSpecificCapabilities = compilePiReasoningCapabilities(api, input.model, input.provider)
   const glmModelId = input.model?.toLowerCase()
@@ -816,7 +832,7 @@ async function resolvePiModelDefaults(input: PiAgentQueryOptions): Promise<PiMod
     : gemini4Spec?.reasoning
   return {
     api,
-    reasoning: reasoningOverride ?? catalogModel?.reasoning ?? true,
+    reasoning: reasoningOverride ?? (miniMaxM4 ? true : catalogModel?.reasoning ?? true),
     // 不可调思考的渠道不继承其他协议的档位映射。
     thinkingLevelMap: reasoningOverride === false
       ? undefined
@@ -835,18 +851,13 @@ async function resolvePiModelDefaults(input: PiAgentQueryOptions): Promise<PiMod
       ?? qwenCapability?.contextWindow
       ?? Math.max(catalogContextWindow, inferredContextWindow),
     // Pi catalog 缺少时，GLM-5.3 系列仍按官方 128K 输出上限注册。
-    maxTokens: gemini4Spec
-      ? gemini4Spec.maxTokens
-      : qwenCapability
-        ? qwenCapability.maxTokens
-        : isVolcengineGlm5x
-        ? VOLCENGINE_GLM_MAX_TOKENS
-        : (catalogModel?.maxTokens
-          ?? (isCatalogMissingGlm53Family
-            ? GLM_53_FAMILY_MAX_TOKENS
-            : isCatalogMissingMimoV26Family
-              ? MIMO_V26_FAMILY_MAX_TOKENS
-              : DEFAULT_MAX_TOKENS)),
+    maxTokens: (miniMaxM4 ? MINIMAX_M4_MAX_OUTPUT_TOKENS : undefined)
+      ?? gemini4Spec?.maxTokens
+      ?? qwenCapability?.maxTokens
+      ?? (isVolcengineGlm5x ? VOLCENGINE_GLM_MAX_TOKENS : catalogModel?.maxTokens)
+      ?? (isCatalogMissingGlm53Family ? GLM_53_FAMILY_MAX_TOKENS
+        : isCatalogMissingMimoV26Family ? MIMO_V26_FAMILY_MAX_TOKENS
+          : DEFAULT_MAX_TOKENS),
   }
 }
 
@@ -1146,11 +1157,13 @@ export async function buildModel(sdk: PiSdk, input: PiAgentQueryOptions) {
   const modelRuntime = await sdk.ModelRuntime.create({ allowModelNetwork: false })
   const modelDefaults = await resolvePiModelDefaults({ ...input, model: resolvedModelId })
   const api = modelDefaults.api
-  const baseUrl = normalizePiBaseUrl(input.baseUrl, input.provider, api)
+  const baseUrl = (input.provider === 'anthropic-compatible' && api === 'openai-completions'
+    ? getMemtensorMiniMaxM4CompletionsBaseUrl(resolvedModelId, input.baseUrl)
+    : undefined) ?? normalizePiBaseUrl(input.baseUrl, input.provider, api)
   if (!baseUrl) {
     throw new Error(`渠道 ${input.channelName ?? input.provider} 缺少 Base URL`)
   }
-  const headers = buildPiRequestHeaders(input.provider, resolvedApiKey)
+  const headers = api === 'anthropic-messages' ? buildPiRequestHeaders(input.provider, resolvedApiKey) : undefined
   const compat = {
     ...modelDefaults.compat,
     ...(supportsPiDeveloperRole(input.provider) ? {} : { supportsDeveloperRole: false }),

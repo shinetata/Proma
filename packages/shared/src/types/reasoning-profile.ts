@@ -1,3 +1,4 @@
+import { getMemtensorMiniMaxM4CompletionsBaseUrl, isMiniMaxM4Model } from '../utils/minimax-model-capabilities'
 import { isGpt62ReasoningModel, isGpt6AstraFamily, isGpt6LunaFamily, isGpt6SolFamily } from '../utils/model-family'
 import { getQwenModelLeafId } from '../utils/qwen-model-capabilities'
 import type { ProviderType } from './channel'
@@ -30,7 +31,14 @@ export type ReasoningTransport =
  * 渠道名不能直接决定请求字段；profile 必须同时匹配模型 ID 和 transport，
  * 才能避免把 OpenAI 的 reasoning_effort 发送到 Anthropic endpoint。
  */
-export function inferReasoningTransport(provider: ProviderType | undefined): ReasoningTransport {
+export function inferReasoningTransport(
+  provider: ProviderType | undefined,
+  modelId?: string,
+  baseUrl?: string,
+): ReasoningTransport {
+  if (provider === 'anthropic-compatible' && getMemtensorMiniMaxM4CompletionsBaseUrl(modelId, baseUrl)) {
+    return 'openai-completions'
+  }
   switch (provider) {
     case 'openai':
     case 'zhipu':
@@ -67,7 +75,7 @@ export interface ReasoningEncoding {
 }
 
 export interface ReasoningProfile {
-  id: 'deepseek-v4-flash' | 'deepseek-flash' | 'deepseek-v4-pro' | 'deepseek-v4.1-flash' | 'deepseek-v4.1-pro' | 'kimi-k3' | 'glm-5.2' | 'glm-5.3' | 'qwen4-max' | 'openai-reasoning-standard' | 'openai-reasoning-max' | 'openai-reasoning-astra' | 'openai-reasoning-6.2' | 'openai-reasoning-terra' | 'openai-reasoning-sol-luna' | 'gemini-4-argon' | 'gemini-4-carbon'
+  id: 'deepseek-v4-flash' | 'deepseek-flash' | 'deepseek-v4-pro' | 'deepseek-v4.1-flash' | 'deepseek-v4.1-pro' | 'kimi-k3' | 'glm-5.2' | 'glm-5.3' | 'qwen4-max' | 'openai-reasoning-standard' | 'openai-reasoning-max' | 'openai-reasoning-astra' | 'openai-reasoning-6.2' | 'openai-reasoning-terra' | 'openai-reasoning-sol-luna' | 'gemini-4-argon' | 'gemini-4-carbon' | 'minimax-m4'
   levels: readonly AgentThinkingLevel[]
   defaultLevel: AgentThinkingLevel
   normalize(level: AgentThinkingLevel | undefined): AgentThinkingLevel
@@ -413,6 +421,18 @@ const QWEN4_MAX_PROFILE: ReasoningProfile = {
 /** 已知不接受 thinking 字段的 Anthropic 协议端点：这些渠道上不启用 qwen4-max 的思考编码。 */
 const ANTHROPIC_THINKING_UNSUPPORTED_PROVIDERS: readonly ProviderType[] = ['qwen-token-plan']
 
+const MINIMAX_M4_PROFILE: ReasoningProfile = {
+  id: 'minimax-m4',
+  levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+  defaultLevel: 'high',
+  normalize: (level) => level === 'off' || level === 'minimal' ? 'low' : level ?? 'high',
+  encodings: {
+    'openai-completions': { kind: 'openai-reasoning-effort', effortMap: {
+      off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max',
+    } },
+  },
+}
+
 const OPENAI_STANDARD_PROFILE: ReasoningProfile = {
   id: 'openai-reasoning-standard',
   levels: OPENAI_STANDARD_LEVELS,
@@ -541,12 +561,16 @@ export const REASONING_PROFILES: readonly ReasoningProfile[] = [
   GEMINI_4_ARGON_PROFILE,
   GEMINI_4_CARBON_PROFILE,
   QWEN4_MAX_PROFILE,
+  MINIMAX_M4_PROFILE,
 ]
 
 /** 仅按模型 ID 匹配，再以实际 transport 确认该模型是否有已验证的协议 encoding。 */
 export function resolveReasoningProfile(input: ResolveReasoningProfileInput): ReasoningProfile | undefined {
   const modelId = input.modelId?.trim().toLowerCase().replace(/\[1m\]$/, '')
   if (!modelId) return undefined
+  if (isMiniMaxM4Model(modelId)) {
+    return MINIMAX_M4_PROFILE.encodings[input.transport] ? MINIMAX_M4_PROFILE : undefined
+  }
 
   // Gemini 4 按叶子 ID 最先分流；只有 Gemini 原生协议有编码，其他协议返回 undefined。
   const gemini4LeafId = getGemini4ModelLeafId(modelId)

@@ -11,6 +11,35 @@ import {
   resolveReasoningProfile,
 } from './reasoning-profile'
 
+describe('MiniMax M4 思考档位', () => {
+  const baseUrl = 'https://api-int.memtensor.cn/v1/messages'
+  const modelId = 'MiniMax/MiniMax-M4'
+
+  test('Given Memtensor M4 When 解析协议与档位 Then 走 Completions 并对齐商业版五档', () => {
+    const provider = 'anthropic-compatible'
+    const transport = inferReasoningTransport(provider, modelId, baseUrl)
+    expect(transport).toBe('openai-completions')
+    const profile = resolveReasoningProfile({ modelId, transport, provider })
+    expect(profile?.levels).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(profile?.normalize(undefined)).toBe('high')
+    expect(profile?.normalize('off')).toBe('low')
+    expect(profile?.normalize('minimal')).toBe('low')
+    expect(profile?.encodings[transport]?.kind).toBe('openai-reasoning-effort')
+    expect(inferContextWindow(modelId)).toBe(1_000_000)
+  })
+
+  test('Given 不同的模型或地址 When 解析协议 Then 保持原渠道路由', () => {
+    for (const otherModel of ['MiniMax-M4', 'MiniMax/MiniMax-M4-fast', 'MiniMax/MiniMax-M3.1-Flash', 'qwen4-max']) {
+      expect(inferReasoningTransport('anthropic-compatible', otherModel, baseUrl)).toBe('anthropic-messages')
+    }
+    for (const otherUrl of ['https://api-int.memtensor.cn.example/v1/messages', 'http://api-int.memtensor.cn/v1/messages', 'https://api-int.memtensor.cn/other']) {
+      expect(inferReasoningTransport('anthropic-compatible', modelId, otherUrl)).toBe('anthropic-messages')
+    }
+    expect(inferReasoningTransport('openai-responses', modelId, baseUrl)).toBe('openai-responses')
+    expect(resolveReasoningProfile({ modelId, transport: 'openai-responses' })).toBeUndefined()
+  })
+})
+
 describe('DeepSeek v4.1 点号小版本 ID 解析', () => {
   test('Given v4.1 flash ID When openai-completions Then 命中 openai-reasoning-effort 编码', () => {
     const profile = resolveReasoningProfile({

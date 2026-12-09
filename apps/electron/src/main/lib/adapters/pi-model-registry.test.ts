@@ -67,6 +67,42 @@ async function capturePayload(model: PiModel, sessionLevel: AgentThinkingLevel):
   return captured
 }
 
+describe('MiniMax M4 在 Memtensor 渠道中的 Pi 注册与发包', () => {
+  const baseUrl = 'https://api-int.memtensor.cn/v1/messages'
+  const modelId = 'MiniMax/MiniMax-M4'
+
+  test('Given 原有 Messages 渠道 When 注册 M4 Then 保留线上的模型 ID 并改走 Chat Completions', async () => {
+    const model = await buildTestModel('anthropic-compatible', modelId, baseUrl)
+    expect(model.id).toBe(modelId)
+    expect(model.api).toBe('openai-completions')
+    expect(model.baseUrl).toBe('https://api-int.memtensor.cn/v1')
+    expect(model.contextWindow).toBe(1_000_000)
+    expect(model.maxTokens).toBe(262_144)
+    expect(model.reasoning).toBe(true)
+    expect(await resolvePiReasoningCapability('anthropic-compatible', modelId, baseUrl)).toEqual({
+      source: 'profile', levels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultLevel: 'high',
+    })
+
+    for (const level of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+      expect(clampThinkingLevel(model, level)).toBe(level)
+      const payload = await capturePayload(model, level)
+      expect(payload).toMatchObject({ model: modelId, max_tokens: 262_144, reasoning_effort: level })
+      for (const field of ['thinking', 'output_config', 'store', 'max_completion_tokens']) {
+        expect(payload).not.toHaveProperty(field)
+      }
+      expect(payload.messages).toContainEqual({ role: 'system', content: 'You are a test assistant.' })
+    }
+  })
+
+  test('Given 另一个 Messages 模型或中转 When 注册 Then 不改变当前协议', async () => {
+    const otherModel = await buildTestModel('anthropic-compatible', 'qwen4-max', baseUrl)
+    expect(otherModel.api).toBe('anthropic-messages')
+    expect(otherModel.baseUrl).toBe('https://api-int.memtensor.cn')
+    const otherGateway = await buildTestModel('anthropic-compatible', modelId, 'https://other.example/v1/messages')
+    expect(otherGateway.api).toBe('anthropic-messages')
+  })
+})
+
 const GEMINI_4_MODELS = ['gemini-4-argon', 'gemini-4-carbon'] as const
 const GEMINI_4_THINKING_LEVEL_MAP = { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: null, max: null }
 

@@ -8,6 +8,7 @@
  */
 
 import { getGeminiModelCapability } from './gemini-model-capabilities'
+import { isMiniMaxM4Model } from './minimax-model-capabilities'
 import { isGpt61SolFamily, isGpt6AstraFamily, isGpt6LunaFamily, isGpt6SolFamily } from './model-family'
 
 /** 默认上下文窗口（无法识别模型时使用） */
@@ -146,6 +147,7 @@ const CONTEXT_WINDOW_CONFIG = {
  */
 export function supports1MContext(modelId: string): boolean {
   if (!modelId) return false
+  if (isMiniMaxM4Model(modelId)) return true
   const m = modelId.toLowerCase()
   if (CONTEXT_WINDOW_CONFIG.exclude.some((p) => m.includes(p))) return false
   return CONTEXT_WINDOW_CONFIG.rules.some((p) => matchesContextRule(m, p))

@@ -29,6 +29,7 @@ import {
   isPersistableSDKSystemMessage,
   normalizePathForCompare,
   normalizeMcpTransportType,
+  getMemtensorMiniMaxM4CompletionsBaseUrl,
   inferContextWindow,
   inferReasoningTransport,
   resolveReasoningProfile,
@@ -436,13 +437,17 @@ export class AgentOrchestrator {
         return null
       }
       const apiKey = await resolveChannelRuntimeApiKey(channelId)
-      const providerAdapter = getAdapter(channel.provider)
+      const miniMaxBaseUrl = channel.provider === 'anthropic-compatible'
+        ? getMemtensorMiniMaxM4CompletionsBaseUrl(modelId, channel.baseUrl)
+        : undefined
+      const providerAdapter = getAdapter(miniMaxBaseUrl ? 'openai' : channel.provider)
+      const thinkingLevel = options.thinkingLevel ?? (miniMaxBaseUrl ? 'low' : undefined)
       const request = providerAdapter.buildTitleRequest({
-        baseUrl: channel.baseUrl,
+        baseUrl: miniMaxBaseUrl ?? channel.baseUrl,
         apiKey,
         modelId,
         prompt: TITLE_PROMPT + userMessage,
-        ...(options.thinkingLevel ? { thinkingLevel: options.thinkingLevel } : {}),
+        ...(thinkingLevel ? { thinkingLevel } : {}),
       })
 
       const proxyUrl = await getEffectiveProxyUrl()
@@ -1368,8 +1373,8 @@ export class AgentOrchestrator {
       const maxTurns = appSettings.agentMaxTurns && appSettings.agentMaxTurns > 0
         ? appSettings.agentMaxTurns
         : undefined
-      const piReasoningCapability = await resolvePiReasoningCapability(channel.provider, selectedModelId)
-      const piThinkingLevel = resolvePiThinkingLevel(appSettings, sessionMeta, channel.provider, selectedModelId, piReasoningCapability)
+      const piReasoningCapability = await resolvePiReasoningCapability(channel.provider, selectedModelId, channel.baseUrl)
+      const piThinkingLevel = resolvePiThinkingLevel(appSettings, sessionMeta, channel.provider, selectedModelId, piReasoningCapability, channel.baseUrl)
       const projectInstructions = workspaceSlug
         ? (() => {
             try {
@@ -1580,7 +1585,7 @@ export class AgentOrchestrator {
       // 14. 遍历 Adapter 事件流。Pi adapter 自行处理传输层重试；此处仅允许一次 resume artifact 回退。
       const MAX_QUERY_ATTEMPTS = 2
       // 历史思考块的 signature 只在 Anthropic Messages 协议下校验，其余协议剥离会白丢推理内容。
-      const piModelApiProtocol = resolvePiApi(channel.provider)
+      const piModelApiProtocol = resolvePiApi(channel.provider, selectedModelId, channel.baseUrl)
       // 整次 run 只允许一次「剥离历史思考块」兜底重试，避免与网关反复对抗、把重试预算耗光。
       let thinkingStripRetryUsed = false
       const queryStartedAt = Date.now()

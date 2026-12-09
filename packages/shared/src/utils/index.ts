@@ -38,6 +38,7 @@ export {
   isGpt62ReasoningModel,
 } from './model-family'
 export { calculateContextUsageRatio } from './context-usage'
+export { getMemtensorMiniMaxM4CompletionsBaseUrl, isMiniMaxM4Model, MINIMAX_M4_MAX_OUTPUT_TOKENS } from './minimax-model-capabilities'
 export {
   getGeminiModelCapability,
   normalizeGeminiThinkingLevel,

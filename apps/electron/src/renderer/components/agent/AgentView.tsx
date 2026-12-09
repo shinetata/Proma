@@ -716,10 +716,12 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
     ? stableChannel.id
     : null
   const planQuotaChannelUpdatedAt = planQuotaChannelId ? stableChannel?.updatedAt : undefined
-  const agentChannelProvider = React.useMemo(
-    () => globalChannels.find((c) => c.id === agentChannelId)?.provider,
+  const agentChannel = React.useMemo(
+    () => globalChannels.find((channel) => channel.id === agentChannelId),
     [globalChannels, agentChannelId],
   )
+  const agentChannelProvider = agentChannel?.provider
+  const reasoningTransport = inferReasoningTransport(agentChannelProvider, agentModelId ?? undefined, agentChannel?.baseUrl)
   const isCodexFastModeAvailable = hasSessionMeta
     && agentChannelProvider === 'openai-codex'
     && isCodexFastModeSupportedModel(agentModelId ?? undefined)
@@ -727,11 +729,11 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
   const reasoningProfile = hasSessionMeta
     ? resolveReasoningProfile({
       modelId: agentModelId ?? undefined,
-      transport: inferReasoningTransport(agentChannelProvider),
+      transport: reasoningTransport,
       provider: agentChannelProvider,
     })
     : undefined
-  const reasoningCapabilityKey = `${agentChannelId ?? ''}:${agentModelId ?? ''}`
+  const reasoningCapabilityKey = `${agentChannelId ?? ''}:${agentModelId ?? ''}:${reasoningTransport}`
   const [piReasoningCapability, setPiReasoningCapability] = React.useState<{
     key: string
     capability: ReasoningCapability | undefined
@@ -763,15 +765,18 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
   // 思考参数在当前协议下无效（如 Gemini 4 经 Anthropic 兼容网关）：既无档位，也不展示旧版思考开关。
   const isReasoningControlLocked = isReasoningControlUnsupported({
     modelId: agentModelId ?? undefined,
-    transport: inferReasoningTransport(agentChannelProvider),
+    transport: reasoningTransport,
   })
   const openAIThinkingLevels = effectiveReasoningCapability?.levels ?? OPENAI_STANDARD_THINKING_LEVELS
   const fallbackOpenAIThinkingLevel: AgentThinkingLevel = agentEffort === 'max'
     ? 'xhigh'
     : agentEffort ?? (agentThinking?.type === 'adaptive' ? 'high' : 'off')
   const persistedReasoningLevel = sessionMeta?.reasoningLevel ?? sessionMeta?.openAIThinkingLevel
+  const profileFallbackLevel = reasoningProfile?.id === 'minimax-m4'
+    ? (agentThinking?.type === 'disabled' ? 'off' : agentEffort)
+    : fallbackOpenAIThinkingLevel
   const normalizedReasoningLevel = reasoningProfile
-    ? normalizeReasoningLevel(reasoningProfile, persistedReasoningLevel ?? fallbackOpenAIThinkingLevel)
+    ? normalizeReasoningLevel(reasoningProfile, persistedReasoningLevel ?? profileFallbackLevel)
     : normalizeReasoningCapabilityLevel(effectiveReasoningCapability, persistedReasoningLevel ?? fallbackOpenAIThinkingLevel)
   const openAIThinkingLevel = normalizedReasoningLevel ?? (persistedReasoningLevel ?? fallbackOpenAIThinkingLevel)
 

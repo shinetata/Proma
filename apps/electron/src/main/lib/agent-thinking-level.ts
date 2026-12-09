@@ -10,10 +10,11 @@ export function resolvePiThinkingLevel(
   provider: ProviderType | undefined,
   modelId?: string,
   capability?: ReasoningCapability,
+  baseUrl?: string,
 ): AgentThinkingLevel {
   const reasoningProfile = resolveReasoningProfile({
     modelId,
-    transport: inferReasoningTransport(provider),
+    transport: inferReasoningTransport(provider, modelId, baseUrl),
     provider,
   })
   if (reasoningProfile) {

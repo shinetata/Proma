@@ -3868,7 +3868,7 @@ export function registerIpcHandlers(): void {
       if (!channelId || !modelId) return undefined
       const channel = getChannelById(channelId)
       if (!channel) return undefined
-      return resolvePiReasoningCapability(channel.provider, modelId)
+      return resolvePiReasoningCapability(channel.provider, modelId, channel.baseUrl)
     }
   )
 
