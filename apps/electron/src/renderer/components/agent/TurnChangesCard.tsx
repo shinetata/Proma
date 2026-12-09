@@ -20,6 +20,7 @@ import { ChevronDown, ChevronUp } from 'lucide-react'
 import type { FilePreviewAccess, SDKMessage, SDKUserMessage, TurnChangesSummary, TurnDiffHunk, TurnFileDiff } from '@proma/shared'
 import { FileTypeIcon } from '@/components/file-browser/FileTypeIcon'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   agentAttachedDirectoriesMapAtom,
   agentDiffPanelTabAtom,
@@ -30,6 +31,7 @@ import { changesFocusPathMapAtom } from '@/atoms/changes-focus-atoms'
 import { useOpenPreview } from '@/components/diff/preview-opener'
 import { useMessagePathResolution } from '@/components/ai-elements/message'
 import { cn } from '@/lib/utils'
+import { fitChangePath } from './turn-change-path'
 import {
   COLLAPSE_THRESHOLD,
   HOVER_HUNK_MAX_LINES,
@@ -295,6 +297,54 @@ function ChangeCounts({
   )
 }
 
+/** 窄栏里保留路径首尾；只有发生截断时才额外显示完整路径提示。 */
+function ChangePathLabel({ display, path }: { display: string; path: string }): React.ReactElement {
+  const labelRef = React.useRef<HTMLSpanElement>(null)
+  const measureRef = React.useRef<HTMLSpanElement>(null)
+  const [visiblePath, setVisiblePath] = React.useState(display)
+  const [hovered, setHovered] = React.useState(false)
+  const truncated = visiblePath !== display
+
+  React.useLayoutEffect(() => {
+    const label = labelRef.current
+    const measure = measureRef.current
+    if (!label || !measure) return
+    const update = (): void => {
+      if (label.clientWidth === 0) return
+      // 用同一行的字体测宽，避免 Canvas 与实际渲染的字宽差异把扩展名再次截断。
+      const fitted = fitChangePath(display, label.clientWidth - 2, (value) => {
+        measure.textContent = value
+        return measure.getBoundingClientRect().width
+      })
+      setVisiblePath(fitted)
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(label)
+    let disposed = false
+    void document.fonts.ready.then(() => { if (!disposed) update() })
+    return () => {
+      disposed = true
+      observer.disconnect()
+    }
+  }, [display])
+
+  return (
+    <Tooltip open={truncated && hovered} onOpenChange={(next) => setHovered(truncated && next)}>
+      <TooltipTrigger asChild>
+        <span ref={labelRef} className="relative block min-w-0 flex-1 truncate">
+          {visiblePath}
+          <span ref={measureRef} aria-hidden="true" className="pointer-events-none invisible absolute left-0 top-0 w-max whitespace-nowrap" />
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="left" className="max-w-[340px]">
+        <div className="break-all font-mono text-[12px] leading-4">{display}</div>
+        {display !== path && <div className="mt-1 break-all text-[11px] leading-4 text-muted-foreground">{path}</div>}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
 /** 单个 hunk 的行渲染：双列行号 + 增删底色。 */
 function HunkLines({ hunk }: { hunk: TurnDiffHunk }): React.ReactElement {
   let oldLine = hunk.oldStart
@@ -442,10 +492,12 @@ export interface TurnChangesCardProps {
 }
 
 export function TurnChangesCard({ turnMessages, inputMessage, basePath }: TurnChangesCardProps): React.ReactElement | null {
-  const sessionId = useAtomValue(currentAgentSessionIdAtom) ?? undefined
+  const currentSessionId = useAtomValue(currentAgentSessionIdAtom)
   const store = useStore()
   const openPreview = useOpenPreview()
   const pathResolution = useMessagePathResolution()
+  // 嵌入显示的轮次应按消息所属会话取改动和检查预览权限。
+  const sessionId = pathResolution.sessionId ?? currentSessionId ?? undefined
   const [expanded, setExpanded] = React.useState(false)
 
   const turnKey = inputMessage?.uuid
@@ -551,7 +603,7 @@ export function TurnChangesCard({ turnMessages, inputMessage, basePath }: TurnCh
       onClick={() => handleClick(singleFile ?? (view.files[0] as TurnChangeFileEntry))}
       title={singleFile ? (singleUnavailable ? `${singleFile.path}\n${singleUnavailable.reason}` : singleFile.path) : undefined}
       aria-label={singleFile ? `查看 ${singleFile.display} 的改动` : '在侧边栏查看本轮改动'}
-      className="group flex w-full min-w-0 items-center gap-2.5 bg-muted/35 px-2.5 py-2 text-left transition-colors hover:bg-muted/65 focus-visible:bg-muted/65 focus-visible:outline-none dark:bg-muted/25 dark:hover:bg-muted/45"
+      className="group flex h-[60px] w-full min-w-0 items-center gap-2.5 bg-muted/35 px-2.5 py-2 text-left transition-colors hover:bg-muted/65 focus-visible:bg-muted/65 focus-visible:outline-none dark:bg-muted/25 dark:hover:bg-muted/45"
     >
       <span className="grid size-10 flex-none place-items-center rounded-[10px] border border-border/60 bg-background/60 dark:bg-white/[0.05]">
         <FileTypeIcon name={singleFile ? singleFile.name : 'index.ts'} isDirectory={false} size={20} />
@@ -613,14 +665,20 @@ export function TurnChangesCard({ turnMessages, inputMessage, basePath }: TurnCh
                         data-preview-access={unavailable ? access?.status : undefined}
                         className="flex min-h-[34px] w-full min-w-0 items-center justify-between gap-2.5 px-3.5 py-[7px] text-left transition-colors hover:bg-accent/50 focus-visible:bg-accent/50 focus-visible:outline-none"
                       >
-                        <span
-                          className={cn(
-                            'min-w-0 truncate text-[12px] leading-[18px] text-muted-foreground',
-                            unavailable && 'text-muted-foreground/55',
-                            access?.status === 'missing' && 'line-through',
-                          )}
-                        >
-                          {file.display}
+                        <FileTypeIcon name={file.name} isDirectory={false} size={20} />
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span
+                            className={cn(
+                              'truncate text-[13px] font-medium leading-[20px] text-foreground',
+                              unavailable && 'text-muted-foreground/55',
+                              access?.status === 'missing' && 'line-through',
+                            )}
+                          >
+                            {file.name}
+                          </span>
+                          <span className="flex min-w-0 text-[11px] leading-[16px] text-muted-foreground">
+                            <ChangePathLabel display={file.display} path={file.path} />
+                          </span>
                         </span>
                         <span className="flex flex-none items-center text-[11px] leading-[18px] text-muted-foreground">
                           <ChangeCounts added={file.added} deleted={file.deleted} binary={file.binary} oversized={file.oversized} />
