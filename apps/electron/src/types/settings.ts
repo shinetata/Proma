@@ -326,6 +326,13 @@ export interface AppSettings {
   defaultOpenAIThinkingLevel?: AgentThinkingLevel
   /** Agent 最大预算（美元/次） */
   agentMaxBudgetUsd?: number
+  /**
+   * Agent 连续「计费失败」多少次后停止自动重试（0 = 关闭该检测，undefined = 默认阈值）。
+   *
+   * 只统计已经产生用量的失败；连接未建立、TLS 握手被重置这类零成本失败不计入，
+   * 它们由 provider 自己的重试预算处理。
+   */
+  agentMaxConsecutiveFailures?: number
   /** Agent 最大轮次（0 或 undefined = SDK 默认） */
   agentMaxTurns?: number
   /**

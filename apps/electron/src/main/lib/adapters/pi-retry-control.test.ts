@@ -48,6 +48,43 @@ describe('installPromaRetryClassifier', () => {
     expect(host.isRetryable({ stopReason: 'error', errorMessage: 'net::ERR_PROXY_CONNECTION_FAILED' })).toBe(true)
   })
 
+  test('Given 健康守护未要求停止 Then 连接层失败仍按 Proma 分类放行重试', () => {
+    const host = createClassifierHost(false)
+    const seen: unknown[] = []
+    installPromaRetryClassifier(host.session, {
+      // 零成本失败（TLS 握手被重置等）不会让健康守护要求停止。
+      onFailure: (message) => {
+        seen.push(message)
+        return undefined
+      },
+      shouldStopRetrying: () => false,
+    })
+    const failed = { stopReason: 'error', errorMessage: 'read ECONNRESET' }
+
+    expect(host.isRetryable(failed)).toBe(true)
+    expect(seen).toEqual([failed])
+  })
+
+  test('Given 健康守护要求停止 Then 即使分类可重试也不再重试', () => {
+    const host = createClassifierHost(true)
+    installPromaRetryClassifier(host.session, {
+      onFailure: () => ({ message: '连续多次计费请求失败' }),
+      shouldStopRetrying: () => true,
+    })
+
+    expect(host.isRetryable({ stopReason: 'error', errorMessage: 'read ECONNRESET' })).toBe(false)
+  })
+
+  test('Given 已记录过失败但当前仍允许重试 Then 不因去重而放过重试', () => {
+    const host = createClassifierHost(false)
+    installPromaRetryClassifier(host.session, {
+      onFailure: () => undefined,
+      shouldStopRetrying: () => false,
+    })
+
+    expect(host.isRetryable({ stopReason: 'error', errorMessage: 'net::ERR_CONNECTION_RESET' })).toBe(true)
+  })
+
   test('Given 非 error 结束或缺少 errorMessage Then 沿用 Pi 判定', () => {
     const host = createClassifierHost(true)
     installPromaRetryClassifier(host.session)

@@ -1545,6 +1545,10 @@ export class AgentOrchestrator {
         ...(appSettings.agentMaxBudgetUsd != null && appSettings.agentMaxBudgetUsd > 0 && {
           maxBudgetUsd: appSettings.agentMaxBudgetUsd,
         }),
+        // 传 0 表示关闭连续失败检测；未配置时由适配器使用默认阈值。
+        ...(appSettings.agentMaxConsecutiveFailures != null && {
+          maxConsecutiveFailures: appSettings.agentMaxConsecutiveFailures,
+        }),
         ...(piCustomTools.length > 0 && { customTools: piCustomTools as PiAgentQueryOptions['customTools'] }),
         onSessionId: handleSessionId,
         onPiEntryBindings: (bindings) => {

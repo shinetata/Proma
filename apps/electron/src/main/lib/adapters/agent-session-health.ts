@@ -7,7 +7,9 @@
  * 1. 连续全量缓存未命中 —— 网关侧缓存持续失效，每次请求都重写整个 prompt。
  *    单次成本约为命中时的 12 倍（cacheWrite $5/M vs cacheRead $0.2/M），
  *    连续发生时属于纯浪费，继续跑只会放大账单。
- * 2. 连续失败 —— 失败重试会重发同一份超大 payload，网关侧通常还会自行重放多次。
+ * 2. 连续计费失败 —— 失败重试会重发同一份超大 payload 并再次计费。只统计
+ *    已经产生用量的失败：**没建连、TLS 握手被重置、连接被拒这类请求体根本没
+ *    发出去的失败不算**，重试它们不需要重新付费，交给 provider 自己的重试预算。
  * 3. 会话累计成本超过上限 —— 兜底：无论因为什么原因，超过预算就停。
  *
  * 判定刻意保持"宁可少停、不要误停"：阈值默认偏保守，且只有请求规模达到
@@ -28,6 +30,44 @@ export interface SessionHealthUsage {
 
 export type SessionHealthStopReason = 'cache_miss_streak' | 'failure_streak' | 'session_budget'
 
+/** 失败消息上的用量字段（Pi `AssistantMessage.usage` 的结构子集）。 */
+export interface SessionFailureUsage {
+  input?: number
+  output?: number
+  cacheRead?: number
+  cacheWrite?: number
+  cost?: { total?: number }
+}
+
+/**
+ * 判断一次失败是否已经花掉钱。
+ *
+ * 这是重试成本的分界线，依据来自 Pi 自己的两种失败构造方式：
+ * - 传输层抛错（ECONNRESET、TLS 握手重置、DNS 失败等）走 `handleRunFailure`，
+ *   失败消息的用量恒为 `EMPTY_USAGE` —— 请求体可能根本没发出去，重试免费；
+ * - provider 在流已开始后报告 `stopReason: 'error'`，用量是累计到中断那一刻的真实值 ——
+ *   重试要重新付一遍。
+ *
+ * 因此「有没有 token」就等于「上游到底有没有真正处理过这个请求」。
+ */
+export function isBillableFailure(usage: SessionFailureUsage | null | undefined): boolean {
+  if (!usage) return false
+  const tokens = (usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0)
+  if (tokens > 0) return true
+  const cost = usage.cost?.total ?? 0
+  return Number.isFinite(cost) && cost > 0
+}
+
+/** 一次失败的记录参数。 */
+export interface SessionHealthFailureRecord {
+  /**
+   * 这次失败是否已经产生了上游计费。`false` 表示零成本失败，不参与连续失败计数。
+   *
+   * 默认 `true`：调用方不提供该信息时维持保守判定，避免把真正在烧钱的失败放过去。
+   */
+  billable?: boolean
+}
+
 /** 触发停止时返回的说明，供编排层与 UI 直接呈现。 */
 export interface SessionHealthStop {
   reason: SessionHealthStopReason
@@ -42,7 +82,7 @@ export interface SessionHealthSnapshot {
   failures: number
   /** 当前连续全量未命中次数 */
   consecutiveCacheMisses: number
-  /** 当前连续失败次数 */
+  /** 当前连续「计费失败」次数，不含零成本失败 */
   consecutiveFailures: number
   /** 本轮累计成本（美元） */
   runCostUsd: number
@@ -51,7 +91,7 @@ export interface SessionHealthSnapshot {
 export interface SessionHealthOptions {
   /** 连续多少次全量未命中后停止。设为 0 或 undefined 关闭该检测。 */
   maxConsecutiveCacheMisses?: number
-  /** 连续失败多少次后不再自动重试。设为 0 或 undefined 关闭该检测。 */
+  /** 连续多少次「计费失败」后不再自动重试。设为 0 或 undefined 关闭该检测。 */
   maxConsecutiveFailures?: number
   /** 本轮累计成本上限（美元）。设为 0 或 undefined 关闭该检测。 */
   maxRunCostUsd?: number
@@ -66,8 +106,14 @@ export interface SessionHealthOptions {
 
 /** 连续全量未命中的默认停止阈值。 */
 export const DEFAULT_MAX_CONSECUTIVE_CACHE_MISSES = 3
-/** 连续失败的默认停止阈值：第二次失败即不再自动重试。 */
-export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 2
+/**
+ * 连续计费失败的默认停止阈值。
+ *
+ * 取值 4：只统计已经付过钱的失败，2 次太少——流中断往往第一次就带用量，
+ * 一次抖动就会把整轮判死；4 次连续计费失败才足以说明上游确实在反复收钱不办事。
+ * 零成本失败不在此列，由 provider 的重试预算（Pi 侧 14 次、约 543 秒）兜底。
+ */
+export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 4
 /** 参与缓存检测的最小 prompt 规模：小请求的首次写入是正常行为。 */
 export const DEFAULT_CACHE_MISS_MIN_PROMPT_TOKENS = 50_000
 /** 命中不足一半视为大面积失效。 */
@@ -113,8 +159,8 @@ export function isCacheMissRequest(
 export interface SessionHealthGuard {
   /** 记录一次成功的模型请求；返回需要停止的原因（无需停止时返回 undefined）。 */
   recordRequest(usage: SessionHealthUsage): SessionHealthStop | undefined
-  /** 记录一次失败请求；返回需要停止的原因。 */
-  recordFailure(): SessionHealthStop | undefined
+  /** 记录一次失败的请求；返回需要停止的原因。 */
+  recordFailure(failure?: SessionHealthFailureRecord): SessionHealthStop | undefined
   /** 失败后是否仍可自动重试。 */
   shouldRetryAfterFailure(): boolean
   /** 当前健康快照，用于成本显示与诊断。 */
@@ -171,18 +217,21 @@ export function createSessionHealthGuard(options: SessionHealthOptions = {}): Se
       return undefined
     },
 
-    recordFailure() {
+    recordFailure(failure = {}) {
       failures += 1
-      consecutiveFailures += 1
       // 失败打断了"连续成功但未命中"的序列，但失败本身要单独累计。
       consecutiveCacheMisses = 0
+      // 零成本失败（请求没发出去）不消耗重试预算：它不是成本问题，交给 provider 重试。
+      if (failure.billable === false) return undefined
+
+      consecutiveFailures += 1
 
       if (maxFailures != null && consecutiveFailures >= maxFailures) {
         return {
           reason: 'failure_streak',
           message:
-            `连续 ${consecutiveFailures} 次请求失败。失败重试会重发同一份完整上下文，`
-            + `单次失败后继续重试通常只会重复消耗，已停止自动重试。`,
+            `连续 ${consecutiveFailures} 次请求在产生用量后仍然失败。失败重试会重发同一份完整上下文并再次计费，`
+            + `已停止自动重试。`,
         }
       }
 

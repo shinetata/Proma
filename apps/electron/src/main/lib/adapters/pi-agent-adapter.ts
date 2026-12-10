@@ -54,7 +54,13 @@ import {
   createAgentRuntimeGuard,
   type AgentRuntimeGuard,
 } from '../agent-runtime-guards'
-import { createSessionHealthGuard, type SessionHealthGuard, type SessionHealthUsage } from './agent-session-health'
+import {
+  createSessionHealthGuard,
+  isBillableFailure,
+  type SessionFailureUsage,
+  type SessionHealthGuard,
+  type SessionHealthUsage,
+} from './agent-session-health'
 import { DEFAULT_STREAM_STALL_TIMEOUT_MS, installStreamStallWatchdog } from './pi-stream-watchdog'
 import {
   createPromaManagedResourceLoaderOptions,
@@ -1578,7 +1584,11 @@ export class PiAgentAdapter implements AgentProviderAdapter {
     const reportFailureOnce = (failedMessage: object): { message: string } | undefined => {
       if (reportedFailures.has(failedMessage)) return undefined
       reportedFailures.add(failedMessage)
-      const stop = healthGuard.recordFailure()
+      // 只有真正产生用量才算「计费失败」：TLS 握手被重置这类请求体没发出去的失败
+      // 重试不要钱，不能用成本保护把它们判死，交给 Pi 自己的重试预算。
+      const stop = healthGuard.recordFailure({
+        billable: isBillableFailure((failedMessage as { usage?: SessionFailureUsage }).usage),
+      })
       if (!stop) return undefined
       runtimeGuard.requestStop(stop.reason, stop.message)
       return { message: stop.message }

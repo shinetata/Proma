@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import {
   createSessionHealthGuard,
+  isBillableFailure,
   isCacheMissRequest,
   DEFAULT_CACHE_MISS_MIN_PROMPT_TOKENS,
+  DEFAULT_MAX_CONSECUTIVE_FAILURES,
 } from './agent-session-health'
 
 /** 真实日志里的典型请求：全量重写 465,309 token。 */
@@ -66,14 +68,76 @@ describe('createSessionHealthGuard 缓存未命中', () => {
   })
 })
 
+describe('isBillableFailure', () => {
+  test('Given 传输层抛错的空用量 Then 判定为零成本失败', () => {
+    // Pi 的 handleRunFailure 用 EMPTY_USAGE 构造失败消息。
+    expect(isBillableFailure({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } })).toBe(false)
+    expect(isBillableFailure({})).toBe(false)
+    expect(isBillableFailure(undefined)).toBe(false)
+  })
+
+  test('Given 流中断时已累计的用量 Then 判定为计费失败', () => {
+    expect(isBillableFailure({ input: 120, output: 0, cacheRead: 0, cacheWrite: 465_309, cost: { total: 2.34 } })).toBe(true)
+    // 只产出过输出 token 也算：说明上游已经开始生成并计费。
+    expect(isBillableFailure({ input: 0, output: 40, cacheRead: 0, cacheWrite: 0, cost: { total: 0.01 } })).toBe(true)
+  })
+
+  test('Given 用量缺失 But 成本非零 Then 仍判定为计费失败', () => {
+    expect(isBillableFailure({ cost: { total: 0.4 } })).toBe(true)
+  })
+})
+
 describe('createSessionHealthGuard 连续失败', () => {
-  test('Given 连续 2 次失败 Then 不再自动重试', () => {
+  test('Given 连续 4 次计费失败 Then 不再自动重试', () => {
     const guard = createSessionHealthGuard()
-    expect(guard.recordFailure()).toBeUndefined()
-    expect(guard.shouldRetryAfterFailure()).toBe(true)
-    const stop = guard.recordFailure()
+    for (let i = 0; i < DEFAULT_MAX_CONSECUTIVE_FAILURES - 1; i += 1) {
+      expect(guard.recordFailure({ billable: true })).toBeUndefined()
+      expect(guard.shouldRetryAfterFailure()).toBe(true)
+    }
+    const stop = guard.recordFailure({ billable: true })
     expect(stop?.reason).toBe('failure_streak')
     expect(guard.shouldRetryAfterFailure()).toBe(false)
+  })
+
+  test('Given 零成本失败连续 14 次 Then 始终允许重试', () => {
+    // 对应 Pi 的 14 次 native retry 预算：TLS/连接层抖动应当交给它兜底。
+    const guard = createSessionHealthGuard()
+    for (let i = 0; i < 14; i += 1) {
+      expect(guard.recordFailure({ billable: false })).toBeUndefined()
+    }
+    expect(guard.shouldRetryAfterFailure()).toBe(true)
+    expect(guard.snapshot().consecutiveFailures).toBe(0)
+    // 总失败数仍然如实记录，供诊断展示。
+    expect(guard.snapshot().failures).toBe(14)
+  })
+
+  test('Given 零成本失败夹在计费失败之间 Then 不打断也不计入连击', () => {
+    const guard = createSessionHealthGuard()
+    guard.recordFailure({ billable: true })
+    guard.recordFailure({ billable: false })
+    guard.recordFailure({ billable: false })
+    expect(guard.snapshot().consecutiveFailures).toBe(1)
+    expect(guard.shouldRetryAfterFailure()).toBe(true)
+  })
+
+  test('Given 计费失败之间夹零成本失败 Then 计费失败仍继续累计', () => {
+    const guard = createSessionHealthGuard()
+    guard.recordFailure({ billable: true })
+    guard.recordFailure({ billable: false })
+    guard.recordFailure({ billable: true })
+    // 零成本失败只说明链路抖，不能抵消已经花掉的两次钱。
+    expect(guard.snapshot().consecutiveFailures).toBe(2)
+  })
+
+  test('Given 默认阈值 Then 与 provider 重试预算相称', () => {
+    // 改这个数字前先确认零成本失败确实不计入，否则又会把抖动判成成本问题。
+    expect(DEFAULT_MAX_CONSECUTIVE_FAILURES).toBe(4)
+  })
+
+  test('Given 未传 billable Then 按计费失败处理', () => {
+    const guard = createSessionHealthGuard()
+    guard.recordFailure()
+    expect(guard.snapshot().consecutiveFailures).toBe(1)
   })
 
   test('Given 失败后又成功 Then 失败计数归零', () => {
