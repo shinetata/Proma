@@ -316,6 +316,27 @@ export interface AppSettings {
   notificationSoundEnabled?: boolean
   /** 各场景通知音选择 */
   notificationSounds?: NotificationSoundSettings
+  /** 是否启用 Proma Bot 入口（实验功能，默认关闭） */
+  botPreviewEnabled?: boolean
+  /** Bot 独立窗口的位置与打开状态，重启后按它恢复 */
+  botWindowState?: {
+    x: number
+    y: number
+    width: number
+    height: number
+    isMaximized: boolean
+    open: boolean
+  }
+  /** Bot 列表拖拽后的顺序 */
+  botOrder?: string[]
+  /** Bot 优先使用的渠道 ID；Bot 只用 DeepSeek Flash，该渠道里没有就去别的渠道找 */
+  botChannelId?: string
+  /** Bot 优先使用的模型 ID；不是 DeepSeek Flash 时会被忽略 */
+  botModelId?: string
+  /** Bot 来消息的提示音音色，缺省为 bamboo-breath，none 表示静音 */
+  botNoticeSound?: string
+  /** Bot 的思考档位，缺省为 max（极高）；模型不支持时由 Pi 钳到最近的档位 */
+  botThinkingLevel?: AgentThinkingLevel
   /** 标签页持久化状态（重启恢复） */
   tabState?: PersistedTabSettings
   /** Agent 思考模式 */
@@ -431,6 +452,8 @@ export const SETTINGS_IPC_CHANNELS = {
   ON_SYSTEM_THEME_CHANGED: 'settings:system-theme-changed',
   /** 用户手动切换主题时广播给所有窗口 */
   ON_THEME_SETTINGS_CHANGED: 'settings:theme-settings-changed',
+  /** Proma Bot 入口开关变化（菜单里切换时广播） */
+  ON_BOT_PREVIEW_CHANGED: 'settings:bot-preview-changed',
 } as const
 
 /** Scratch Pad IPC 通道 */

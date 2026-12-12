@@ -99,7 +99,8 @@ export function SidebarRailEntry({
           badge={badge}
         />
       </TooltipTrigger>
-      <TooltipContent side="right">{dropActive ? '收藏此会话' : tooltipLabel ?? label}</TooltipContent>
+      {/* 偏出 rail 宽度，避免提示气泡盖住图标和焦点环 */}
+      <TooltipContent side="right" sideOffset={12}>{dropActive ? '收藏此会话' : tooltipLabel ?? label}</TooltipContent>
     </Tooltip>
   )
 }

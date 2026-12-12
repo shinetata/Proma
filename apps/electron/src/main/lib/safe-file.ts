@@ -73,6 +73,23 @@ export function writeTextFileAtomic(filePath: string, content: string): void {
 }
 
 /**
+ * 原子追加一行文本（用于任务板、事件流这类只追加的 JSONL）。
+ *
+ * 追加本身不是原子操作：先读尾部、拼接后整体原子重写，读写在同一次调用内完成，
+ * 调用方（Bot 的串行队列）保证同一文件不会被并发改写。
+ */
+export function appendTextFileAtomic(filePath: string, line: string): void {
+  const previous = existsSync(filePath) ? readFileSync(filePath, 'utf-8') : ''
+  const separator = previous && !previous.endsWith('\n') ? '\n' : ''
+  writeTextFileAtomic(filePath, `${previous}${separator}${line}`)
+}
+
+/** Bot 数据文件的原子写入：与 writeTextFileAtomic 同实现，语义上强调内容属隐私数据（权限 0600）。 */
+export function writePrivateFileAtomic(filePath: string, content: string): void {
+  writeTextFileAtomic(filePath, content)
+}
+
+/**
  * 安全读取 JSON 索引文件
  * 优先读主文件，损坏则尝试 .tmp / .bak，都失败返回 null
  */

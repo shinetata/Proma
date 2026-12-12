@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Proma Bot 提示音</title>
+    <style>
+      html, body { margin: 0; background: transparent; }
+    </style>
+  </head>
+  <body>
+    <script>
+      /**
+       * Bot 来信提示音播放器
+       *
+       * 主进程不能直接放音频，就在这里用 WebAudio 合成三款很短的提示音：
+       * 竹息（两声柔和的正弦）、竹片轻点（一次清脆的敲击）、木轮入槽（低频回弹）。
+       * 形状刻意做得短——提示音是要引起注意，不是要打断思绪。
+       */
+      let context
+
+      function audio() {
+        if (!context) context = new AudioContext()
+        return context
+      }
+
+      function tone(frequency, startAt, duration, gain, type) {
+        const ctx = audio()
+        const oscillator = ctx.createOscillator()
+        const amplify = ctx.createGain()
+        oscillator.type = type || 'sine'
+        oscillator.frequency.setValueAtTime(frequency, startAt)
+        amplify.gain.setValueAtTime(0, startAt)
+        amplify.gain.linearRampToValueAtTime(gain, startAt + 0.015)
+        amplify.gain.exponentialRampToValueAtTime(0.0001, startAt + duration)
+        oscillator.connect(amplify)
+        amplify.connect(ctx.destination)
+        oscillator.start(startAt)
+        oscillator.stop(startAt + duration + 0.05)
+      }
+
+      function play(id) {
+        const ctx = audio()
+        if (ctx.state === 'suspended') ctx.resume()
+        const now = ctx.currentTime + 0.01
+        if (id === 'bamboo-tap') {
+          tone(880, now, 0.16, 0.12, 'triangle')
+          tone(1320, now + 0.02, 0.1, 0.05, 'sine')
+        } else if (id === 'wooden-wheel') {
+          tone(196, now, 0.28, 0.14, 'sine')
+          tone(294, now + 0.09, 0.22, 0.08, 'sine')
+        } else {
+          // 竹息：默认音色，两声拉开一点，像呼气。
+          tone(523.25, now, 0.24, 0.1, 'sine')
+          tone(659.25, now + 0.16, 0.32, 0.08, 'sine')
+        }
+        return true
+      }
+
+      window.promaBotPlay = play
+      window.promaBotReady = true
+    </script>
+  </body>
+</html>

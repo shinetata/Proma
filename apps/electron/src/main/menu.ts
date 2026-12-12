@@ -1,4 +1,7 @@
-import { Menu, shell, BrowserWindow } from 'electron'
+import { Menu, shell, BrowserWindow, dialog } from 'electron'
+import { getSettings, updateSettings } from './lib/settings-service'
+import { closePromaBotWindow, openPromaBotWindow } from './lib/proma-bot-window'
+import { SETTINGS_IPC_CHANNELS } from '../types'
 
 export function createApplicationMenu(): Menu {
   const isMac = process.platform === 'darwin'
@@ -118,6 +121,35 @@ export function createApplicationMenu(): Menu {
         { role: 'zoomOut' as const, label: '缩小' },
         { type: 'separator' as const },
         { role: 'togglefullscreen' as const, label: '切换全屏' },
+        { type: 'separator' as const },
+        // Bot 是实验功能：入口默认关闭，菜单里手动打开，设置落盘后主窗口入口同步出现。
+        {
+          label: '实验功能',
+          submenu: [
+            {
+              label: '显示 Proma Bot 入口',
+              type: 'checkbox' as const,
+              checked: getSettings().botPreviewEnabled === true,
+              click: (item: Electron.MenuItem) => {
+                const enabled = item.checked
+                try {
+                  updateSettings({ botPreviewEnabled: enabled })
+                } catch {
+                  item.checked = !enabled
+                  dialog.showErrorBox('无法保存 Proma Bot 开关', '未改变入口状态，请检查设置目录是否可写。')
+                  return
+                }
+                if (!enabled) closePromaBotWindow()
+                else void openPromaBotWindow()
+                for (const win of BrowserWindow.getAllWindows()) {
+                  if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+                    win.webContents.send(SETTINGS_IPC_CHANNELS.ON_BOT_PREVIEW_CHANGED, enabled)
+                  }
+                }
+              },
+            },
+          ],
+        },
       ],
     },
 

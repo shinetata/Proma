@@ -37,7 +37,7 @@
     },
     "apps/electron": {
       "name": "@proma/electron",
-      "version": "0.19.68",
+      "version": "0.19.80",
       "dependencies": {
         "@codemirror/language": "^6.12.4",
         "@codemirror/state": "^6.7.1",
@@ -68,6 +68,7 @@
         "@emoji-mart/data": "^1.2.1",
         "@emoji-mart/react": "^1.1.1",
         "@larksuiteoapi/node-sdk": "^1.65.0",
+        "@proma/bot-core": "workspace:*",
         "@proma/core": "workspace:*",
         "@proma/session-core": "workspace:*",
         "@proma/shared": "workspace:*",
@@ -161,6 +162,13 @@
         "word-extractor": "1.0.4",
         "ws": "8.19.0",
         "zod": "^4.0.0",
+      },
+    },
+    "packages/bot-core": {
+      "name": "@proma/bot-core",
+      "version": "0.1.0",
+      "devDependencies": {
+        "typescript": "^5.0.0",
       },
     },
     "packages/core": {
@@ -645,6 +653,8 @@
     "@pierre/theme": ["@pierre/theme@0.0.28", "", {}, "sha512-1j/H/fECBuc9dEvntdWI+l435HZapw+RCJTlqCA6BboQ5TjlnE005j/ROWutXIs8aq5OAc82JI2Kwk4A1WWBgw=="],
 
     "@pkgjs/parseargs": ["@pkgjs/parseargs@0.11.0", "", {}, "sha512-+1VkjdD0QBLPodGrJUeqarH8VAIvQODIbwh9XpP5Syisf7YoQgsJKPNFoqqLQlu+VQ/tVSshMR6loPMn8U+dPg=="],
+
+    "@proma/bot-core": ["@proma/bot-core@workspace:packages/bot-core"],
 
     "@proma/cli": ["@proma/cli@workspace:apps/cli"],
 

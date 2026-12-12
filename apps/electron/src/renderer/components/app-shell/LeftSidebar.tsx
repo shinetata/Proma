@@ -92,6 +92,7 @@ import { productivityToolsAtom, sessionHoverPreviewEnabledAtom } from '@/atoms/u
 import { CollapsedWorkspacePopover } from '@/components/agent/CollapsedWorkspacePopover'
 import { CollapsedToolsPopover, type CollapsedToolItem } from '@/components/agent/CollapsedToolsPopover'
 import { AutomationSidebarPanel } from '@/components/automation/AutomationSidebarPanel'
+import { BotSidebarEntry } from '@/components/bot/BotSidebarEntry'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import {
   SIDEBAR_ACTION_SURFACE_CLASS,
@@ -2172,7 +2173,7 @@ export function LeftSidebar({ width, noTransition, utilityRailOnly = false, comp
                     <FolderOpen size={16} className="flex-shrink-0 text-[hsl(var(--sidebar-primary-foreground)/0.78)] dark:text-[hsl(var(--sidebar-primary-foreground)/0.65)]" />
                   )}
                   <span className="flex min-w-0 items-center gap-1.5">
-                    <span className="min-w-0 truncate text-[length:calc(14px+var(--reading-font-size-offset,0px))] font-medium leading-5">{group.label}</span>
+                    <span className="min-w-0 truncate text-[length:calc(14px+var(--reading-font-size-offset,0px))] leading-[1.43]">{group.label}</span>
                     <LocalProjectBadge
                       projectRootPath={group.workspace?.projectRootPath}
                       projectRootStatus={group.workspace?.projectRootStatus}
@@ -2872,6 +2873,7 @@ export function LeftSidebar({ width, noTransition, utilityRailOnly = false, comp
         />
 
         <div className="sidebar-rail-group shrink-0 py-2">
+          <BotSidebarEntry />
           {hasUpdate && <SidebarRailUpdateButton status={updateStatus} onClick={handleUpdateButtonClick} />}
           <Tooltip>
             <TooltipTrigger asChild>{settingsRailButton}</TooltipTrigger>
@@ -2956,6 +2958,8 @@ export function LeftSidebar({ width, noTransition, utilityRailOnly = false, comp
           onClick={handleOpenMcpSkills}
           badge={skillUpdateCount > 0 ? <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-blue-500" /> : undefined}
         />
+        {/* 实验功能：入口关着时组件自己返回 null，不会留下空位。 */}
+        <BotSidebarEntry />
       </div>
       <div className="flex-1" />
       <div className="sidebar-rail-group shrink-0 py-2">
@@ -3630,7 +3634,7 @@ const AgentSessionItem = React.memo(function AgentSessionItem({
       onKeyDown={handleKeyDown}
       onBlur={saveTitle}
       onClick={(e) => e.stopPropagation()}
-      className="w-full bg-transparent text-[length:calc(15px+var(--reading-font-size-offset,0px))] font-medium leading-5 text-foreground border-b border-primary/50 outline-none px-0 py-0"
+      className="w-full bg-transparent text-[length:calc(14px+var(--reading-font-size-offset,0px))] leading-[1.43] text-foreground border-b border-primary/50 outline-none px-0 py-0"
       maxLength={100}
     />
   ) : (
@@ -3791,7 +3795,8 @@ const AgentSessionItem = React.memo(function AgentSessionItem({
               </div>
             ) : editing ? titleNode : (
               <div className={cn(
-                'flex items-center gap-1 truncate text-[length:calc(15px+var(--reading-font-size-offset,0px))] font-medium leading-5',
+                // 字重与商业版一致：会话标题是正文字重（400），只有项目名用 medium。
+                'flex items-center gap-1 truncate text-[length:calc(14px+var(--reading-font-size-offset,0px))] leading-[1.43]',
                 active ? 'text-foreground' : 'text-foreground/90',
               )}>
                 {statusSlot}
@@ -4172,7 +4177,7 @@ const AgentProjectGroupItem = React.memo(function AgentProjectGroupItem({
               onChange={(e) => setWorkspaceEditName(e.target.value)}
               onKeyDown={handleWorkspaceRenameKeyDown}
               onBlur={() => void handleWorkspaceRenameCommit()}
-              className="flex-1 min-w-0 bg-transparent text-[length:calc(14px+var(--reading-font-size-offset,0px))] font-medium text-foreground border-b border-primary/50 outline-none px-0.5 leading-5"
+              className="flex-1 min-w-0 bg-transparent text-[length:calc(14px+var(--reading-font-size-offset,0px))] text-foreground border-b border-primary/50 outline-none px-0.5 leading-[1.43]"
               maxLength={50}
             />
           </div>
@@ -4202,7 +4207,7 @@ const AgentProjectGroupItem = React.memo(function AgentProjectGroupItem({
               <FolderOpen size={16} className="flex-shrink-0 text-foreground/55" />
             )}
             <span className="flex min-w-0 items-center gap-1.5">
-              <span className="min-w-0 truncate text-[length:calc(14px+var(--reading-font-size-offset,0px))] font-medium leading-5">
+              <span className="min-w-0 truncate text-[length:calc(14px+var(--reading-font-size-offset,0px))] leading-[1.43]">
                 {group.workspace.name}
               </span>
               <LocalProjectBadge

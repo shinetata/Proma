@@ -481,6 +481,7 @@ import { wechatBridge } from './lib/wechat-bridge'
 import { applyAppBundleIcon, getBundledResourcesDir, resolveAppIconPath } from './lib/app-icon'
 import { getAppIconDataUrl } from './lib/default-app-icon'
 import { runCmd } from './lib/run-cmd'
+import { registerBotIpc } from './lib/bot/desktop-ipc'
 
 /** 已知编辑器应用名称白名单（macOS） */
 const KNOWN_EDITORS = [
@@ -6484,4 +6485,7 @@ export function registerIpcHandlers(): void {
   ipcMain.on(WINDOWS_AGENT_ISLAND_IPC_CHANNELS.MOUSE_LEAVE, () => {
     getAgentStatusHoverWindow().onHoverMouseLeave()
   })
+
+  // Proma Bot：独立窗口 + 任务运行时 + 未读记账，全部在 bot/desktop-ipc.ts 里注册。
+  registerBotIpc()
 }

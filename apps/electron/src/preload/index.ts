@@ -211,8 +211,19 @@ import type {
   TrayCreateSessionData,
   TrayOpenAgentSessionData,
   NotificationSoundType,
+  BotSnapshot,
+  BotCreateInput,
+  BotProfileInput,
+  BotIdentityInput,
+  BotActivitySnapshot,
+  BotOverview,
+  BotRunningSnapshot,
+  BotUnreadMap,
+  BotNoticeTarget,
+  BotBannerTestResult,
+  BotModelInfo,
 } from '../types'
-import { QUICK_TASK_IPC_CHANNELS, TRAY_IPC_CHANNELS, VOICE_DICTATION_IPC_CHANNELS, WINDOWS_AGENT_ISLAND_IPC_CHANNELS } from '../types'
+import { QUICK_TASK_IPC_CHANNELS, TRAY_IPC_CHANNELS, VOICE_DICTATION_IPC_CHANNELS, WINDOWS_AGENT_ISLAND_IPC_CHANNELS, BOT_IPC } from '../types'
 
 /**
  * 暴露给渲染进程的 API 接口定义
@@ -407,6 +418,37 @@ export interface ElectronAPI {
   // ===== 应用设置相关 =====
 
   /** 获取应用设置 */
+  // ===== Proma Bot =====
+  bot: {
+    openWindow: () => Promise<void>
+    list: (owner: string) => Promise<BotSnapshot[]>
+    ensureDefault: (owner: string) => Promise<BotSnapshot[]>
+    create: (owner: string, input: BotCreateInput) => Promise<BotSnapshot>
+    updateProfile: (owner: string, botId: string, profile: BotProfileInput) => Promise<BotSnapshot>
+    updateIdentity: (owner: string, botId: string, identity: BotIdentityInput) => Promise<BotSnapshot>
+    send: (owner: string, botId: string, text: string) => Promise<BotSnapshot>
+    introduce: (owner: string, botId: string) => Promise<BotSnapshot>
+    resolveIntervention: (owner: string, botId: string, taskId: string, requestId: string, allow: boolean) => Promise<void>
+    activity: (owner: string, botId: string) => Promise<BotActivitySnapshot>
+    overview: (owner: string) => Promise<BotOverview>
+    model: () => Promise<BotModelInfo>
+    running: (owner: string) => Promise<BotRunningSnapshot>
+    setOrder: (owner: string, ids: string[]) => Promise<void>
+    unread: (owner: string) => Promise<BotUnreadMap>
+    unreadTarget: (owner: string, botId: string) => Promise<BotNoticeTarget | null>
+    setNoticeView: (owner: string, botId: string | null) => Promise<void>
+    markNoticeRead: (owner: string, botId: string, through: number) => Promise<boolean>
+    takeNoticeTarget: (owner: string) => Promise<BotNoticeTarget | null>
+    testBanner: () => Promise<BotBannerTestResult>
+    openBannerSettings: () => Promise<void>
+    onChanged: (callback: (snapshot: BotSnapshot) => void) => () => void
+    onActivityChanged: (callback: (change: { botId: string; activity: BotActivitySnapshot }) => void) => () => void
+    onRunningChanged: (callback: (change: BotRunningSnapshot) => void) => () => void
+    onNoticeChanged: (callback: () => void) => () => void
+    onNoticeTarget: (callback: () => void) => () => void
+    onPreviewChanged: (callback: (enabled: boolean) => void) => () => void
+  }
+
   getSettings: () => Promise<AppSettings>
 
   /** 更新应用设置 */
@@ -1624,6 +1666,70 @@ const electronAPI: ElectronAPI = {
 
   updateSettingsSync: (updates: Partial<AppSettings>) => {
     return ipcRenderer.sendSync(SETTINGS_IPC_CHANNELS.UPDATE_SYNC, updates)
+  },
+
+  bot: {
+    openWindow: () => ipcRenderer.invoke(BOT_IPC.openWindow),
+    list: (owner: string) => ipcRenderer.invoke(BOT_IPC.list, owner),
+    ensureDefault: (owner: string) => ipcRenderer.invoke(BOT_IPC.ensure, owner),
+    create: (owner: string, input: BotCreateInput) => ipcRenderer.invoke(BOT_IPC.create, owner, input),
+    updateProfile: (owner: string, botId: string, profile: BotProfileInput) => {
+      return ipcRenderer.invoke(BOT_IPC.updateProfile, owner, botId, profile)
+    },
+    updateIdentity: (owner: string, botId: string, identity: BotIdentityInput) => {
+      return ipcRenderer.invoke(BOT_IPC.updateIdentity, owner, botId, identity)
+    },
+    send: (owner: string, botId: string, text: string) => ipcRenderer.invoke(BOT_IPC.send, owner, botId, text),
+    introduce: (owner: string, botId: string) => ipcRenderer.invoke(BOT_IPC.introduce, owner, botId),
+    resolveIntervention: (owner: string, botId: string, taskId: string, requestId: string, allow: boolean) => {
+      return ipcRenderer.invoke(BOT_IPC.resolveIntervention, owner, botId, taskId, requestId, allow)
+    },
+    activity: (owner: string, botId: string) => ipcRenderer.invoke(BOT_IPC.activity, owner, botId),
+    overview: (owner: string) => ipcRenderer.invoke(BOT_IPC.overview, owner),
+    model: () => ipcRenderer.invoke(BOT_IPC.model),
+    running: (owner: string) => ipcRenderer.invoke(BOT_IPC.running, owner),
+    setOrder: (owner: string, ids: string[]) => ipcRenderer.invoke(BOT_IPC.setOrder, owner, ids),
+    unread: (owner: string) => ipcRenderer.invoke(BOT_IPC.unread, owner),
+    unreadTarget: (owner: string, botId: string) => ipcRenderer.invoke(BOT_IPC.unreadTarget, owner, botId),
+    setNoticeView: (owner: string, botId: string | null) => {
+      return ipcRenderer.invoke(BOT_IPC.setNoticeView, owner, botId)
+    },
+    markNoticeRead: (owner: string, botId: string, through: number) => {
+      return ipcRenderer.invoke(BOT_IPC.markNoticeRead, owner, botId, through)
+    },
+    takeNoticeTarget: (owner: string) => ipcRenderer.invoke(BOT_IPC.takeNoticeTarget, owner),
+    testBanner: () => ipcRenderer.invoke(BOT_IPC.testBanner),
+    openBannerSettings: () => ipcRenderer.invoke(BOT_IPC.openBannerSettings),
+    onChanged: (callback: (snapshot: BotSnapshot) => void) => {
+      const listener = (_: unknown, snapshot: BotSnapshot): void => callback(snapshot)
+      ipcRenderer.on(BOT_IPC.changed, listener)
+      return () => { ipcRenderer.removeListener(BOT_IPC.changed, listener) }
+    },
+    onActivityChanged: (callback: (change: { botId: string; activity: BotActivitySnapshot }) => void) => {
+      const listener = (_: unknown, change: { botId: string; activity: BotActivitySnapshot }): void => callback(change)
+      ipcRenderer.on(BOT_IPC.activityChanged, listener)
+      return () => { ipcRenderer.removeListener(BOT_IPC.activityChanged, listener) }
+    },
+    onRunningChanged: (callback: (change: BotRunningSnapshot) => void) => {
+      const listener = (_: unknown, change: BotRunningSnapshot): void => callback(change)
+      ipcRenderer.on(BOT_IPC.runningChanged, listener)
+      return () => { ipcRenderer.removeListener(BOT_IPC.runningChanged, listener) }
+    },
+    onNoticeChanged: (callback: () => void) => {
+      const listener = (): void => callback()
+      ipcRenderer.on(BOT_IPC.noticeChanged, listener)
+      return () => { ipcRenderer.removeListener(BOT_IPC.noticeChanged, listener) }
+    },
+    onNoticeTarget: (callback: () => void) => {
+      const listener = (): void => callback()
+      ipcRenderer.on(BOT_IPC.noticeTarget, listener)
+      return () => { ipcRenderer.removeListener(BOT_IPC.noticeTarget, listener) }
+    },
+    onPreviewChanged: (callback: (enabled: boolean) => void) => {
+      const listener = (_: unknown, enabled: boolean): void => callback(enabled)
+      ipcRenderer.on(SETTINGS_IPC_CHANNELS.ON_BOT_PREVIEW_CHANGED, listener)
+      return () => { ipcRenderer.removeListener(SETTINGS_IPC_CHANNELS.ON_BOT_PREVIEW_CHANGED, listener) }
+    },
   },
 
   getSystemTheme: () => {

@@ -1,0 +1,8 @@
+{
+  "defaultId": "bamboo-breath",
+  "sounds": [
+    { "id": "bamboo-breath", "label": "竹息" },
+    { "id": "bamboo-tap", "label": "竹片轻点" },
+    { "id": "wooden-wheel", "label": "木轮入槽" }
+  ]
+}

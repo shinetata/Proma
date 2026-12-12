@@ -92,6 +92,7 @@ import { disposePiMcpConnections } from './lib/adapters/pi-mcp-tools'
 import { browserController } from './lib/browser-controller'
 import { markRunningDelegationsAsInterrupted } from './lib/agent-session-manager'
 import { configureUpdater, initAutoUpdater, cleanupUpdater } from './lib/updater/auto-updater'
+import { openPromaBotWindow, wantsStartupRestore } from './lib/proma-bot-window'
 import { startWorkspaceWatcher, stopWorkspaceWatcher } from './lib/workspace-watcher'
 import { getIsQuitting, setQuitting } from './lib/app-lifecycle'
 import { getMainWindow as getStoredMainWindow, setMainWindow as setStoredMainWindow } from './lib/main-window-store'
@@ -772,6 +773,13 @@ async function bootstrap(): Promise<void> {
 
   // Create main window (will be shown when ready)
   createWindow()
+
+  // 上次退出时 Bot 窗口开着：按原位置恢复，让用户接着看到任务进度。
+  if (wantsStartupRestore()) {
+    setTimeout(() => {
+      void openPromaBotWindow().catch((error) => console.warn('[Proma Bot] 恢复窗口失败', error))
+    }, 600)
+  }
 
   // Create system tray icon
   const hoverWin = process.platform === 'win32' ? getAgentStatusHoverWindow() : null

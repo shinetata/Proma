@@ -3240,8 +3240,9 @@ body {
   min-width: 0;
   min-height: 20px;
   align-items: center;
-  font-size: calc(15px + var(--reading-font-size-offset, 0px));
-  font-weight: 500;
+  /* 与商业版一致：收藏会话标题也是正文字重，不加粗。 */
+  font-size: calc(14px + var(--reading-font-size-offset, 0px));
+  font-weight: 400;
   line-height: max(20px, calc(20px + var(--reading-font-size-offset, 0px)));
 }
 .favorite-session-title > .truncate {
@@ -3631,4 +3632,122 @@ body {
   .floating-preview-surface{animation:none}
   .floating-preview-surface[data-state=exiting]{animation:none;opacity:0}
   .floating-preview-completion-badge,.floating-preview-completion-check{animation:none}
+}
+
+/* ============================================
+ * Proma Bot 头像动画（与商业版同一套动作）
+ * ============================================ */
+.bot-avatar-body {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: bot-avatar-float 1.8s ease-in-out infinite;
+}
+
+.bot-avatar-gaze {
+  animation: bot-avatar-gaze 2.6s ease-in-out infinite;
+}
+
+.bot-avatar-eyes {
+  transform-box: fill-box;
+  transform-origin: 32px 32px;
+  animation: bot-avatar-blink 5.1s linear infinite;
+}
+
+@keyframes bot-avatar-float {
+  0%,
+  100% {
+    transform: translateY(1px) scaleX(1.02);
+  }
+  50% {
+    transform: translateY(-2px) scaleX(0.98);
+  }
+}
+
+@keyframes bot-avatar-gaze {
+  0%,
+  45%,
+  100% {
+    transform: translateX(0);
+  }
+  55%,
+  75% {
+    transform: translateX(-2px);
+  }
+}
+
+@keyframes bot-avatar-blink {
+  0%,
+  64%,
+  68%,
+  100% {
+    transform: scaleY(1);
+  }
+  66% {
+    transform: scaleY(0.15);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-avatar-body,
+  .bot-avatar-gaze,
+  .bot-avatar-eyes {
+    animation: none;
+  }
+}
+
+/* ============================================
+ * Proma Bot 窗口（沿用商业版的视觉参数）
+ * ============================================ */
+.bot-chat-top-fade {
+  height: var(--bot-top-clearance);
+  background: linear-gradient(to bottom, hsl(var(--background)), hsl(var(--background) / 0.6) 35%, transparent);
+}
+
+.bot-chat-top-fade::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  backdrop-filter: blur(20px);
+  -webkit-mask-image: linear-gradient(to bottom, black, transparent 50%);
+  mask-image: linear-gradient(to bottom, black, transparent 50%);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .bot-chat-top-fade::before {
+    backdrop-filter: none;
+  }
+}
+
+.bot-title-chip {
+  display: flex;
+  align-items: center;
+  border: 0;
+  background-color: hsl(var(--background) / 0.78);
+  backdrop-filter: blur(14px) saturate(1.8);
+  box-shadow: 0 0 0 0.5px #0000000d, 0 2px 8px #00000012;
+}
+
+.dark .bot-title-chip {
+  background-color: hsl(var(--popover) / 0.78);
+  box-shadow: inset 0 1px #ffffff1a, 0 2px 8px #00000047;
+}
+
+.bot-title-chip:not(:disabled):hover {
+  background-color: hsl(var(--accent));
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .bot-title-chip,
+  .dark .bot-title-chip {
+    background-color: hsl(var(--popover));
+    backdrop-filter: none;
+  }
+}
+
+.bot-rounded-message {
+  border-radius: 24px;
+}
+
+.bot-user-bubble {
+  background-image: linear-gradient(to bottom, rgb(255 255 255 / 0.14), transparent 16px);
 }

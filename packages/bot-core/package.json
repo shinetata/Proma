@@ -1,0 +1,19 @@
+{
+  "name": "@proma/bot-core",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "description": "Proma Bot 的共享领域模型：身份、目录、任务板与提示词，主进程与界面共用",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "typescript": "^5.0.0"
+  }
+}

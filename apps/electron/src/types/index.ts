@@ -6,3 +6,5 @@
 
 export * from './settings'
 export * from './user-profile'
+export * from './proma-bot'
+export * from './bot-notice-sound'
