@@ -18,6 +18,7 @@ import {
 } from '@proma/bot-core'
 import { openPiSession, readSessionMessages, type BotPiSession, type PiHistoryMessage } from './pi-session'
 import { createWebResearchTools, WEB_TOOL_NAMES } from './tools/web-research'
+import { createLibraryTools, LIBRARY_GUIDANCE, LIBRARY_TOOL_NAMES, type BotLibraryHost } from './tools/attach-file'
 import type { WebCapabilities } from './tools/proma-web-capabilities'
 
 /** 模型用它把职责与指令写回档案。 */
@@ -76,6 +77,8 @@ export interface OpenBotSessionDeps {
   taskTools?: ToolDefinition[]
   activeTasks?: () => string
   web?: WebCapabilities
+  /** 资料库：开关、允许目录与存储都由调用方注入，会话本身不碰 Electron。 */
+  library?: BotLibraryHost
 }
 
 /**
@@ -125,6 +128,9 @@ export async function openBotSession(deps: OpenBotSessionDeps): Promise<BotPiSes
 
   const webTools = deps.web ? limitedWebTools(deps.web) : []
   const taskTools = deps.taskTools ?? []
+  const library = deps.library ? createLibraryTools(deps.library) : []
+  // 开关关着时不注入规则，避免提示词里出现不可用的能力。
+  const libraryOn = Boolean(deps.library?.settings().enabled)
 
   return openPiSession({
     ownerId: deps.ownerId,
@@ -135,17 +141,18 @@ export async function openBotSession(deps: OpenBotSessionDeps): Promise<BotPiSes
     workDir: deps.workDir,
     agentDir: deps.agentDir,
     // 任务工具开着才追加派活规则，否则提示词里会出现不可用的工具。
-    systemPrompt: () => botSystemPrompt(deps.readProfile(), taskTools.length > 0),
+    systemPrompt: () => [botSystemPrompt(deps.readProfile(), taskTools.length > 0), libraryOn ? LIBRARY_GUIDANCE : ''].filter(Boolean).join('\n'),
     ...(taskTools.length
       ? { turnContext: () => tasksContextBlock(deps.activeTasks?.() ?? '') }
       : {}),
-    customTools: [askTool, saveTool, ...taskTools, ...webTools],
+    customTools: [askTool, saveTool, ...taskTools, ...webTools, ...library],
     noTools: 'all',
     allowTools: [
       ASK_USER_TOOL,
       PROFILE_TOOL,
       ...taskTools.map((tool) => tool.name),
       ...(deps.web ? [...WEB_TOOL_NAMES] : []),
+      ...(libraryOn ? [...LIBRARY_TOOL_NAMES] : []),
     ],
   })
 }
