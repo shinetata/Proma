@@ -19,6 +19,7 @@ import {
 import { openPiSession, readSessionMessages, type BotPiSession, type PiHistoryMessage } from './pi-session'
 import { createWebResearchTools, WEB_TOOL_NAMES } from './tools/web-research'
 import { createPlanningTools, PLANNING_GUIDANCE, PLANNING_TOOL_NAMES, type BotPlanningHost } from './tools/planning'
+import { createLibraryTools, LIBRARY_GUIDANCE, LIBRARY_TOOL_NAMES, type BotLibraryHost } from './tools/attach-file'
 import type { WebCapabilities } from './tools/proma-web-capabilities'
 
 /** 模型用它把职责与指令写回档案。 */
@@ -79,6 +80,8 @@ export interface OpenBotSessionDeps {
   web?: WebCapabilities
   /** 清单与日程：开关与存储都由调用方注入，会话本身不碰 Electron。 */
   planning?: BotPlanningHost
+  /** 资料库：开关、允许目录与存储都由调用方注入，会话本身不碰 Electron。 */
+  library?: BotLibraryHost
 }
 
 /**
@@ -132,6 +135,9 @@ export async function openBotSession(deps: OpenBotSessionDeps): Promise<BotPiSes
   const planningAccess = deps.planning?.settings()
   // 只有真开着清单或日程时才注入规则与上下文，避免提示词里出现不可用的能力。
   const planningOn = Boolean(planningAccess?.todosEnabled || planningAccess?.calendarEnabled)
+  const library = deps.library ? createLibraryTools(deps.library) : []
+  // 开关关着时不注入规则，避免提示词里出现不可用的能力。
+  const libraryOn = Boolean(deps.library?.settings().enabled)
 
   return openPiSession({
     ownerId: deps.ownerId,
@@ -142,11 +148,11 @@ export async function openBotSession(deps: OpenBotSessionDeps): Promise<BotPiSes
     workDir: deps.workDir,
     agentDir: deps.agentDir,
     // 任务工具开着才追加派活规则，否则提示词里会出现不可用的工具。
-    systemPrompt: () => [botSystemPrompt(deps.readProfile(), taskTools.length > 0), planningOn ? PLANNING_GUIDANCE : ''].filter(Boolean).join('\n'),
+    systemPrompt: () => [botSystemPrompt(deps.readProfile(), taskTools.length > 0), planningOn ? PLANNING_GUIDANCE : '', libraryOn ? LIBRARY_GUIDANCE : ''].filter(Boolean).join('\n'),
     ...(taskTools.length
       ? { turnContext: () => tasksContextBlock(deps.activeTasks?.() ?? '') }
       : {}),
-    customTools: [askTool, saveTool, ...taskTools, ...webTools, ...planning],
+    customTools: [askTool, saveTool, ...taskTools, ...webTools, ...planning, ...library],
     noTools: 'all',
     allowTools: [
       ASK_USER_TOOL,
@@ -154,6 +160,7 @@ export async function openBotSession(deps: OpenBotSessionDeps): Promise<BotPiSes
       ...taskTools.map((tool) => tool.name),
       ...(deps.web ? [...WEB_TOOL_NAMES] : []),
       ...(planningOn ? [...PLANNING_TOOL_NAMES] : []),
+      ...(libraryOn ? [...LIBRARY_TOOL_NAMES] : []),
     ],
   })
 }

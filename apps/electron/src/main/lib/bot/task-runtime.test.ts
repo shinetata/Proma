@@ -38,6 +38,7 @@ function memoryStore(root: string): BotStore {
     updateProfile: () => BOT,
     updateIdentity: () => BOT,
     taskRoot: () => join(root, 'tasks'),
+    libraryRoot: (_owner, botId) => join(root, 'library', botId),
     taskDirs: (owner, taskId): TaskDirs => {
       const base = join(root, 'tasks', taskId)
       const session = (name: string) => ({

@@ -23,6 +23,8 @@ import { promaWebCapabilities } from './tools/proma-web-capabilities'
 import { defaultPlanningStore, type BotPlanningHost } from './tools/planning'
 import { broadcastPlanningChanged } from '../planning-events'
 import { claimBotPlanningReminder, listBotPlanningOwners, listDueBotPlanningReminders } from '../planning-manager'
+import { createLibraryStore } from './library-store'
+import type { BotLibraryHost } from './tools/attach-file'
 import { getSettings } from '../settings-service'
 import type { BotNotice } from '../../../types/proma-bot'
 
@@ -33,6 +35,8 @@ export interface MainBotServiceOptions {
   push?: (snapshot: BotSnapshot) => void
   pushActivity?: (change: { botId: string; activity: BotActivity }) => void
   pushRunning?: (change: { ownerId: string; running: string[] }) => void
+  /** 资料库条目变化；渲染层接入前由调用方决定是否广播。 */
+  pushLibrary?: (change: { ownerId: string; botId: string }) => void
 }
 
 export interface BotActivity {
@@ -60,6 +64,16 @@ export interface MainBotService {
 export function createMainBotService(store: BotStore, options: MainBotServiceOptions = {}): MainBotService {
   const turns = createTurnQueue()
   const tasks = createTaskStore(store)
+  /** 资料库按账号/Bot 落在 Bot 数据根下；写入后只通知，不自行刷新界面。 */
+  const libraries = createLibraryStore((ownerId, botId) => store.libraryRoot(ownerId, botId), {
+    onChange: (ownerId, botId) => {
+      try {
+        options.pushLibrary?.({ ownerId, botId })
+      } catch (error) {
+        console.warn('[Proma Bot] 资料库已更新，通知失败', error)
+      }
+    },
+  })
   const recovered = new Set<string>()
   const running = new Map<string, ReturnType<ReturnType<typeof createMainTurn>['start']>>()
   const pushed = new Map<string, string>()
@@ -287,6 +301,16 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
         activeTasks: () => runtime.activeTasks(ownerId, botId),
         web: promaWebCapabilities,
         planning: { ...botPlanningHost, creator: { ownerId, botId } },
+        // Main Bot 只能交付自己工作目录里的文件；开关每次调用时重新读设置。
+        library: {
+          ownerId,
+          botId,
+          store: libraries,
+          source: 'main',
+          sessionId: 'main',
+          allowedDirs: () => [store.dirs(ownerId, botId).workDir],
+          settings: () => ({ enabled: getSettings().botLibraryEnabled !== false }),
+        } satisfies BotLibraryHost,
       })
       const key = `${ownerId}:${botId}`
       const live = turn.start(session, text, () => store.get(ownerId, botId), publish)

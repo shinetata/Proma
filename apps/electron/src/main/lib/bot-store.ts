@@ -54,6 +54,8 @@ export interface BotStore {
   taskRoot(ownerId: string): string
   taskDirs(ownerId: string, taskId: string): TaskDirs
   dirs(ownerId: string, botId: string): BotDirs
+  /** 资料库根：<账号根>/bots/library/<botId>，Bot 归属由这里先验证。 */
+  libraryRoot(ownerId: string, botId: string): string
 }
 
 function checkBotId(botId: string): string {
@@ -174,6 +176,12 @@ export function createPromaBotStore(
       const base = accountRoot(ownerId)
       catalog.get(ownerId, checkBotId(botId))
       return botDirs(base, botId)
+    },
+    /** 资料库目录：与 sessions/work/agent 平级，先验证 Bot 归属再拼路径。 */
+    libraryRoot(ownerId: string, botId: string): string {
+      const base = accountRoot(ownerId)
+      catalog.get(ownerId, checkBotId(botId))
+      return join(base, 'bots', 'library', checkBotId(botId))
     },
   }
 }
