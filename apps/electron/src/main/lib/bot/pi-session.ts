@@ -14,6 +14,8 @@ import { getUserProfile } from '../user-profile-service'
 import { buildModel } from '../adapters/pi-model-registry'
 import type { PiAgentQueryOptions } from '../adapters/pi-agent-adapter'
 import { resolveBotModelTarget, resolveBotThinkingLevel } from './bot-model'
+import { getSettings } from '../settings-service'
+import { resolveBotCompactionSettings } from './bot-compaction'
 import { getBotSessionSignal } from './session-signal'
 import { resolveChannelRuntimeApiKey } from '../channel-manager'
 
@@ -176,7 +178,8 @@ export async function openPiSession(deps: OpenPiSessionDeps): Promise<BotPiSessi
   )
 
   const settingsManager = sdk.SettingsManager.inMemory({
-    compaction: { enabled: false },
+    // 无人值守的长任务会持续堆历史；窗口未知时不猜阈值，宁可不动。
+    compaction: resolveBotCompactionSettings(getSettings().botAutoCompaction, model.contextWindow),
     retry: { enabled: false },
   })
 

@@ -320,6 +320,8 @@ export interface AppSettings {
   botPreviewEnabled?: boolean
   /** Bot 的文件交付与资料库能力，默认开启；只在 Bot 入口启用后生效 */
   botLibraryEnabled?: boolean
+  /** Bot 长任务在接近模型上下文上限时自动压缩历史；显式 false 才关闭。 */
+  botAutoCompaction?: boolean
   /** Bot 独立窗口的位置与打开状态，重启后按它恢复 */
   botWindowState?: {
     x: number
