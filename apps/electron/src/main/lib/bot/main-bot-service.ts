@@ -25,6 +25,9 @@ import { broadcastPlanningChanged } from '../planning-events'
 import { claimBotPlanningReminder, listBotPlanningOwners, listDueBotPlanningReminders } from '../planning-manager'
 import { createLibraryStore } from './library-store'
 import type { BotLibraryHost } from './tools/attach-file'
+import type { BotDocumentsHost } from './tools/bot-documents'
+import type { BotImageHost } from './tools/generate-image'
+import { currentBotVault, promaImageCloud, resolveBotVaultPath } from './tools/proma-bot-adapters'
 import { getSettings } from '../settings-service'
 import type { BotNotice } from '../../../types/proma-bot'
 
@@ -66,6 +69,8 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
   const tasks = createTaskStore(store)
   /** 资料库按账号/Bot 落在 Bot 数据根下；写入后只通知，不自行刷新界面。 */
   const libraries = createLibraryStore((ownerId, botId) => store.libraryRoot(ownerId, botId), {
+    // 笔记引用打开时回到当前 Vault 原文；Vault 切换后旧引用直接失效。
+    resolveVaultPath: resolveBotVaultPath,
     onChange: (ownerId, botId) => {
       try {
         options.pushLibrary?.({ ownerId, botId })
@@ -311,6 +316,31 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
           allowedDirs: () => [store.dirs(ownerId, botId).workDir],
           settings: () => ({ enabled: getSettings().botLibraryEnabled !== false }),
         } satisfies BotLibraryHost,
+        // 笔记跟随「本地生产力工具」里的 Obsidian 开关；写入另需 Vault 自己的「允许 Agent 写入」。
+        documents: {
+          ownerId,
+          botId,
+          sessionId: 'main',
+          library: libraries,
+          settings: () => {
+            const settings = getSettings()
+            return {
+              obsidianEnabled: settings.productivityTools.obsidianEnabled,
+              libraryEnabled: settings.botLibraryEnabled !== false,
+            }
+          },
+          vault: currentBotVault,
+        } satisfies BotDocumentsHost,
+        // 图片生成需要 Proma Cloud Key，没配置时工具不注册；生成结果直接进资料库。
+        image: {
+          ownerId,
+          botId,
+          sessionId: 'main',
+          library: libraries,
+          workDir: () => store.dirs(ownerId, botId).workDir,
+          cloud: promaImageCloud,
+          settings: () => ({ enabled: getSettings().botLibraryEnabled !== false }),
+        } satisfies BotImageHost,
       })
       const key = `${ownerId}:${botId}`
       const live = turn.start(session, text, () => store.get(ownerId, botId), publish)

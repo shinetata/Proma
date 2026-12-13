@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createLibraryStore } from './library-store'
@@ -177,6 +177,61 @@ describe('Bot 资料库', () => {
       unlinkSync(path)
       symlinkSync(join(f.workDir, 'a.md'), path)
       expect(() => f.store.itemPath('local', 'bot_00000001', item)).toThrow('链接')
+    } finally {
+      f.cleanup()
+    }
+  })
+})
+
+describe('Bot 资料库文本与笔记引用', () => {
+  test('Given 文本内容 When storeContent Then 落盘并能按 revision 读回', () => {
+    const f = fixture()
+    try {
+      const item = f.store.storeContent({
+        ownerId: 'local', botId: 'bot_00000001', source: 'main', name: '图.excalidraw', mimeType: 'application/vnd.excalidraw+json', content: '{"a":"中"}',
+      })
+      const text = f.store.readText('local', 'bot_00000001', item.id, 1024)
+      expect(text.content).toBe('{"a":"中"}')
+      expect(text.revision).toBe(SHA('{"a":"中"}'))
+      expect(item.sha256).toBe(text.revision)
+      expect(item.size).toBe(Buffer.byteLength('{"a":"中"}'))
+    } finally {
+      f.cleanup()
+    }
+  })
+
+  test('Given 笔记引用 When storeContent Then 只写索引不复制，路径交给 Vault 解析', () => {
+    const root = mkdtempSync(join(tmpdir(), 'proma-library-ref-'))
+    try {
+      const resolved: string[] = []
+      const store = createLibraryStore((ownerId, botId) => join(root, ownerId, botId), {
+        resolveVaultPath: (ref) => {
+          resolved.push(ref.relativePath)
+          return join('/vault', ref.relativePath)
+        },
+      })
+      const item = store.storeContent({
+        ownerId: 'local', botId: 'bot_00000001', source: 'main', name: 'a.md', mimeType: 'text/markdown', content: '正文',
+        vaultRef: { vaultId: 'v', configuredAt: 1, relativePath: 'Inbox/a.md' },
+      })
+      expect(existsSync(join(root, 'local', 'bot_00000001', 'items'))).toBe(false)
+      expect(store.itemPath('local', 'bot_00000001', item)).toBe(join('/vault', 'Inbox/a.md'))
+      expect(resolved).toEqual(['Inbox/a.md'])
+      expect(() => store.readText('local', 'bot_00000001', item.id, 1024)).toThrow('Vault')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('Given 超过上限或非 UTF-8 的条目 When readText Then 拒绝', () => {
+    const f = fixture()
+    try {
+      const big = f.store.storeContent({ ownerId: 'local', botId: 'bot_00000001', source: 'main', name: 'a.txt', mimeType: 'text/plain', content: 'x'.repeat(2048) })
+      expect(() => f.store.readText('local', 'bot_00000001', big.id, 1024)).toThrow('上限')
+      const binPath = join(f.workDir, 'b.bin')
+      writeFileSync(binPath, Buffer.from([0xff, 0xfe, 0xfd]))
+      const bin = f.store.attach({ ownerId: 'local', botId: 'bot_00000001', srcPath: binPath, source: 'main' })
+      expect(() => f.store.readText('local', 'bot_00000001', bin.id, 1024)).toThrow('UTF-8')
     } finally {
       f.cleanup()
     }

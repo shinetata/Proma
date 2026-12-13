@@ -171,8 +171,8 @@ describe('Bot 交付文件工具', () => {
       const { host, state } = fakeHost([f.workDir])
       const tool = createLibraryTools(host)[0]!
 
-      expect(run(tool, { path: '../outside/x.md' })).rejects.toThrow('允许目录')
-      expect(run(tool, { path: join(f.root, 'outside', 'x.md') })).rejects.toThrow('允许目录')
+      await expect(run(tool, { path: '../outside/x.md' })).rejects.toThrow('允许目录')
+      await expect(run(tool, { path: join(f.root, 'outside', 'x.md') })).rejects.toThrow('允许目录')
       expect(state.calls).toEqual([])
     } finally {
       f.cleanup()
@@ -187,7 +187,7 @@ describe('Bot 交付文件工具', () => {
       writeFileSync(join(outside, 'secret.md'), 'secret')
       symlinkSync(join(outside, 'secret.md'), join(f.workDir, 'link.md'))
       const { host, state } = fakeHost([f.workDir])
-      expect(run(createLibraryTools(host)[0]!, { path: 'link.md' })).rejects.toThrow('允许目录')
+      await expect(run(createLibraryTools(host)[0]!, { path: 'link.md' })).rejects.toThrow('允许目录')
       expect(state.calls).toEqual([])
     } finally {
       f.cleanup()
@@ -199,9 +199,9 @@ describe('Bot 交付文件工具', () => {
     try {
       const { host } = fakeHost([f.workDir])
       const tool = createLibraryTools(host)[0]!
-      expect(run(tool, { path: '  ' })).rejects.toThrow('不能为空')
-      expect(run(tool, { path: 'missing.md' })).rejects.toThrow('文件不存在')
-      expect(run(tool, { path: '.' })).rejects.toThrow('普通文件')
+      await expect(run(tool, { path: '  ' })).rejects.toThrow('不能为空')
+      await expect(run(tool, { path: 'missing.md' })).rejects.toThrow('文件不存在')
+      await expect(run(tool, { path: '.' })).rejects.toThrow('普通文件')
     } finally {
       f.cleanup()
     }
@@ -214,7 +214,7 @@ describe('Bot 交付文件工具', () => {
       const { host, state } = fakeHost([f.workDir])
       const tool = createLibraryTools(host)[0]!
       state.access = { enabled: false }
-      expect(run(tool, { path: 'a.md' })).rejects.toThrow('已关闭')
+      await expect(run(tool, { path: 'a.md' })).rejects.toThrow('已关闭')
       expect(state.calls).toEqual([])
     } finally {
       f.cleanup()
