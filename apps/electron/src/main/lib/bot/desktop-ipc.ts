@@ -17,7 +17,7 @@ import { createMainBotService } from './main-bot-service'
 import { createBotNotificationCenter } from './notification-center'
 import { playBotNoticeSound } from './notification-audio'
 import { openBotNotificationSettings, testBotSystemBanner } from './banner-diagnostic'
-import { BOT_IPC } from '../../../types/proma-bot'
+import { BOT_IPC, type BotHistoryRequest } from '../../../types/proma-bot'
 
 function requireUserId(expected: unknown): string {
   return assertBotOwner(expected)
@@ -31,6 +31,22 @@ function requireBotId(botId: unknown): string {
 function requireTaskId(taskId: unknown): string {
   if (typeof taskId !== 'string' || !taskId) throw new Error('缺少任务标识。')
   return taskId
+}
+
+function requireLibraryItemId(itemId: unknown): string {
+  if (typeof itemId !== 'string' || !/^lib_[0-9a-f]{8}$/.test(itemId)) throw new Error('资料库条目无效。')
+  return itemId
+}
+
+/** 分页参数：只认最新一页与「某行之前」两种；行 id 与对话投影的格式一致。 */
+function requireHistoryRequest(value: unknown): BotHistoryRequest {
+  const fail = (): never => { throw new Error('会话分页参数无效，请重新打开 Proma Bot。') }
+  if (!value || typeof value !== 'object' || !('kind' in value)) return fail()
+  const record = value as { kind?: unknown, id?: unknown }
+  if (record.kind === 'latest') return { kind: 'latest' }
+  if (record.kind !== 'older' || typeof record.id !== 'string') return fail()
+  if (!/^msg_\d{1,16}(?::ask|:files)?$/.test(record.id)) return fail()
+  return { kind: 'older', id: record.id }
 }
 
 function requireMessage(text: unknown): string {
@@ -129,6 +145,14 @@ export function registerBotIpc(): void {
   ipcMain.handle(BOT_IPC.activity, (event, expected, botId) => {
     checkBotCaller(event)
     return mainBotService.activity(requireUserId(expected), requireBotId(botId))
+  })
+  ipcMain.handle(BOT_IPC.history, (event, expected, botId, request) => {
+    checkBotCaller(event)
+    return mainBotService.history(requireUserId(expected), requireBotId(botId), requireHistoryRequest(request))
+  })
+  ipcMain.handle(BOT_IPC.libraryThumbnail, (event, expected, botId, itemId) => {
+    checkBotCaller(event)
+    return mainBotService.libraryThumbnail(requireUserId(expected), requireBotId(botId), requireLibraryItemId(itemId))
   })
 
   const checkBotOrMainCaller = (event: IpcMainInvokeEvent): void => {

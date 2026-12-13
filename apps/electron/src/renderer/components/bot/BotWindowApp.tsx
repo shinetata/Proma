@@ -11,7 +11,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   type ChatAskItem,
-  type ChatItem,
   type TaskActivity,
 } from '@proma/bot-core'
 import { PanelLeft, Pencil, Plus, Search, X } from 'lucide-react'
@@ -19,26 +18,20 @@ import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type {
   BotActivitySnapshot,
+  BotChatFilesItem,
+  BotChatRow,
   BotModelInfo,
   BotNoticeTarget,
   BotSnapshot,
   BotUnreadMap,
 } from '../../../types/proma-bot'
+import { formatBytes, hasOlder, mergeSnapshot, previewOf, prependOlder } from '../../lib/bot-history'
 import { BotAvatar } from './bot-avatar'
 import { BotProfileDialog } from './BotProfileDialog'
 import { BotComposer } from './BotComposer'
 
 /** 本地账号；与主进程 bot-owner.ts 的 LOCAL_BOT_OWNER 一致。 */
 const OWNER = 'local'
-
-/** 列表里那行灰字：取最后一条消息，没有就提示开始对话。 */
-function botPreviewText(snapshot: BotSnapshot): string {
-  const last = snapshot.items.at(-1)
-  if (!last) return '开始对话'
-  const text = last.kind === 'ask' ? last.question : last.text
-  const collapsed = text.replace(/\s+/g, ' ').trim()
-  return collapsed.length > 400 ? collapsed.slice(0, 400) : collapsed
-}
 
 /** 侧栏折叠状态存在本地，重开窗口保持上次的样子。 */
 const COLLAPSED_KEY = 'proma-bot:sidebar-collapsed'
@@ -59,7 +52,12 @@ export function BotWindowApp(): React.ReactElement {
   const [search, setSearch] = useState<string | null>(null)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [draggingId, setDraggingId] = useState<string | null>(null)
+  const [loadingOlder, setLoadingOlder] = useState(false)
   const transcriptRef = useRef<HTMLDivElement>(null)
+  /** 贴底判断：只有本来就在底部时才自动跟到新消息，向上翻看历史时不打扰。 */
+  const stickToBottomRef = useRef(true)
+  /** 翻页后要还原的滚动位置，等新行渲染完再设回去。 */
+  const scrollAnchorRef = useRef<{ height: number, top: number } | null>(null)
   const searchButtonRef = useRef<HTMLButtonElement>(null)
 
   const active = useMemo(() => bots.find((item) => item.bot.id === activeId) ?? null, [bots, activeId])
@@ -74,12 +72,13 @@ export function BotWindowApp(): React.ReactElement {
     max: '极高',
   }
 
+  // 新快照只含最近一页：同代且位置接得上时保留已加载的更早消息，否则以新页为准。
   const applySnapshot = useCallback((snapshot: BotSnapshot) => {
     setBots((previous) => {
       const index = previous.findIndex((item) => item.bot.id === snapshot.bot.id)
       if (index === -1) return [...previous, snapshot]
       const next = [...previous]
-      next[index] = snapshot
+      next[index] = mergeSnapshot(next[index], snapshot)
       return next
     })
   }, [])
@@ -134,12 +133,13 @@ export function BotWindowApp(): React.ReactElement {
     window.electronAPI.bot.activity(OWNER, activeId).then(setActivity).catch(() => setActivity(null))
   }, [activeId])
 
-  // 看到底了就算已读：把最后一条通知的序号交回去。
+  // 看到底了就算已读：把最后一条通知的序号交回去；同时记录是否贴底，供新消息跟随。
   useEffect(() => {
     const element = transcriptRef.current
     if (!element || !activeId) return
     const handler = (): void => {
       const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 48
+      stickToBottomRef.current = nearBottom
       if (!nearBottom) return
       const latest = unread[activeId]?.sequence
       if (latest) {
@@ -150,6 +150,31 @@ export function BotWindowApp(): React.ReactElement {
     handler()
     return () => element.removeEventListener('scroll', handler)
   }, [activeId, unread, refreshUnread])
+
+  // 向上翻页：取第一行之前的一段，接到现有消息前面；位置对不上（期间会话被改写）就重取最近一页。
+  const loadOlder = useCallback(async () => {
+    if (!activeId || loadingOlder) return
+    const current = bots.find((item) => item.bot.id === activeId)
+    const first = current?.items.find((row) => !row.id.startsWith('local_'))
+    if (!current || !first || !hasOlder(current)) return
+    const element = transcriptRef.current
+    setLoadingOlder(true)
+    try {
+      const older = await window.electronAPI.bot.history(OWNER, activeId, { kind: 'older', id: first.id })
+      if (element) scrollAnchorRef.current = { height: element.scrollHeight, top: element.scrollTop }
+      setBots((previous) => previous.map((item) => {
+        if (item.bot.id !== activeId) return item
+        const merged = prependOlder(item, older)
+        if (!merged) scrollAnchorRef.current = null
+        return merged ?? item
+      }))
+    } catch (cause) {
+      scrollAnchorRef.current = null
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setLoadingOlder(false)
+    }
+  }, [activeId, bots, loadingOlder])
 
   // 点系统通知跳进来：滚到对应那条。
   useEffect(() => {
@@ -165,12 +190,18 @@ export function BotWindowApp(): React.ReactElement {
     })
   }, [])
 
-  // 新消息进来时贴到底部。
+  // 翻页后还原滚动位置：先记下旧高度，新行渲染完再补上差值，视线停在原处。
   const itemCount = active?.items.length ?? 0
   useEffect(() => {
     const element = transcriptRef.current
     if (!element) return
-    element.scrollTop = element.scrollHeight
+    const anchor = scrollAnchorRef.current
+    if (anchor) {
+      scrollAnchorRef.current = null
+      element.scrollTop = element.scrollHeight - anchor.height + anchor.top
+      return
+    }
+    if (stickToBottomRef.current) element.scrollTop = element.scrollHeight
   }, [itemCount, activeId])
 
   const send = useCallback(async (text: string) => {
@@ -413,7 +444,7 @@ export function BotWindowApp(): React.ReactElement {
                     {badge > 0 && <UnreadBadge count={badge} />}
                   </span>
                   <span className="block truncate text-[13px] leading-5 text-muted-foreground">
-                    {isRunning ? '正在处理…' : botPreviewText(snapshot)}
+                    {isRunning ? '正在处理…' : previewOf(snapshot)}
                   </span>
                 </span>
               )}
@@ -498,6 +529,16 @@ export function BotWindowApp(): React.ReactElement {
             className="min-h-0 flex-1 overflow-y-auto scroll-pt-[var(--bot-top-clearance)] px-4 pb-6 pt-[var(--bot-top-clearance)] md:px-8 md:pb-8"
           >
             <div className="mx-auto w-full max-w-[1000px] space-y-3 text-[length:var(--md-preview-font-size,15px)]">
+              {hasOlder(active) && (
+                <button
+                  type="button"
+                  disabled={loadingOlder}
+                  onClick={() => void loadOlder()}
+                  className="mx-auto block rounded-full border border-border/60 px-3 py-1 text-xs text-muted-foreground hover:bg-accent disabled:opacity-60"
+                >
+                  {loadingOlder ? '正在加载更早的消息…' : '加载更早的消息'}
+                </button>
+              )}
               {active.items.map((item) => (
                 <ChatItemView
                   key={item.id}
@@ -633,10 +674,11 @@ function ActivityBar({ task }: { task: TaskActivity }): React.ReactElement {
 }
 
 function ChatItemView({ item, disabled, onAnswer }: {
-  item: ChatItem
+  item: BotChatRow
   disabled: boolean
   onAnswer: (answer: string) => void
 }): React.ReactElement | null {
+  if (item.kind === 'files') return <FilesCard item={item} />
   if (item.kind === 'ask') return <AskCard item={item} disabled={disabled} onAnswer={onAnswer} />
   if (!item.text.trim()) return null
   const mine = item.role === 'user'
@@ -658,6 +700,54 @@ function ChatItemView({ item, disabled, onAnswer }: {
           <Markdown remarkPlugins={[remarkGfm]}>{item.text}</Markdown>
         </div>
       </div>
+    </div>
+  )
+}
+
+/** 交付卡片：图片只取缩略图，其他文件给出发送时间与大小。 */
+function FilesCard({ item }: { item: BotChatFilesItem }): React.ReactElement {
+  return (
+    <div data-item-id={item.id} className="bot-rounded-message max-w-xl space-y-2 border border-border/60 bg-muted/25 px-4 py-3">
+      {item.items.map((file) => <FileItemView key={`${item.id}:${file.id}`} file={file} />)}
+    </div>
+  )
+}
+
+function FileItemView({ file }: { file: BotChatFilesItem['items'][number] }): React.ReactElement {
+  const previewable = /^image\/(png|jpeg|webp)$/.test(file.mimeType)
+  const [thumbnail, setThumbnail] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
+  // uri 形如 proma-bot://library/<owner>/<botId>/<itemId>，缩略图请求按它自带的 Bot 取。
+  const botId = file.uri.split('/')[4] ?? ''
+
+  useEffect(() => {
+    if (!previewable) return
+    let cancelled = false
+    window.electronAPI.bot.libraryThumbnail(OWNER, botId, file.id)
+      .then((result) => {
+        if (cancelled) return
+        if (result) setThumbnail(`data:${result.mimeType};base64,${result.base64}`)
+        else setFailed(true)
+      })
+      .catch(() => { if (!cancelled) setFailed(true) })
+    return () => { cancelled = true }
+  }, [botId, file.id, previewable])
+
+  return (
+    <div className="flex items-center gap-3">
+      {previewable && !failed ? (
+        thumbnail
+          ? <img src={thumbnail} alt={file.title} className="size-12 shrink-0 rounded-lg object-cover" />
+          : <span aria-hidden="true" className="size-12 shrink-0 animate-pulse rounded-lg bg-foreground/10" />
+      ) : (
+        <span aria-hidden="true" className="grid size-12 shrink-0 place-items-center rounded-lg bg-foreground/10 text-[10px] uppercase text-muted-foreground">
+          {file.name.split('.').pop()?.slice(0, 4) ?? '文件'}
+        </span>
+      )}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[13px] font-medium">{file.title}</span>
+        <span className="block text-[11px] text-muted-foreground">{file.date} · {formatBytes(file.size)}</span>
+      </span>
     </div>
   )
 }

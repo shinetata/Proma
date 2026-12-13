@@ -6,14 +6,13 @@
  */
 
 import {
-  buildChatItems,
   createTurnQueue,
   HIDDEN_TURN_MARK,
   type BotRecord,
   type ChatItem,
   type TaskActivity,
 } from '@proma/bot-core'
-import type { BotSnapshot } from '../../../types/proma-bot'
+import type { BotHistoryPage, BotHistoryRequest, BotLibraryThumbnail, BotSnapshot } from '../../../types/proma-bot'
 import type { BotStore } from '../bot-store'
 import { createMainTurn, type ReportDelivery } from './main-bot-turn'
 import { BOT_INTRO_PROMPT, openBotSession, readBotMessages } from './main-bot-session'
@@ -24,6 +23,8 @@ import { defaultPlanningStore, type BotPlanningHost } from './tools/planning'
 import { broadcastPlanningChanged } from '../planning-events'
 import { claimBotPlanningReminder, listBotPlanningOwners, listDueBotPlanningReminders } from '../planning-manager'
 import { createLibraryStore } from './library-store'
+import { createChatHistory } from './chat-history'
+import { createThumbnailCache } from './image-thumbnail'
 import type { BotLibraryHost } from './tools/attach-file'
 import type { BotDocumentsHost } from './tools/bot-documents'
 import type { BotImageHost } from './tools/generate-image'
@@ -56,6 +57,8 @@ export interface MainBotService {
   updateIdentity(ownerId: string, botId: string, identity: unknown): Promise<BotSnapshot>
   send(ownerId: string, botId: string, text: string): Promise<BotSnapshot>
   introduce(ownerId: string, botId: string): Promise<BotSnapshot>
+  history(ownerId: string, botId: string, request: BotHistoryRequest): Promise<BotHistoryPage>
+  libraryThumbnail(ownerId: string, botId: string, itemId: string): Promise<BotLibraryThumbnail | null>
   overview(ownerId: string): Promise<{ bots: BotRecord[]; running: { botId: string; line: string; percent: number; updatedAt: string }[]; order: string[] }>
   runningOf(ownerId: string, botId: string): { line: string; percent: number; phase: string; updatedAt: string } | undefined
   running(ownerId: string): { ownerId: string; running: string[] }
@@ -67,6 +70,9 @@ export interface MainBotService {
 export function createMainBotService(store: BotStore, options: MainBotServiceOptions = {}): MainBotService {
   const turns = createTurnQueue()
   const tasks = createTaskStore(store)
+  /** 对话分页：首屏只读最近一页，向上翻页再补；索引按会话目录缓存。 */
+  const history = createChatHistory({ readMessages: (dirs) => readBotMessages(dirs) })
+  const thumbnails = createThumbnailCache()
   /** 资料库按账号/Bot 落在 Bot 数据根下；写入后只通知，不自行刷新界面。 */
   const libraries = createLibraryStore((ownerId, botId) => store.libraryRoot(ownerId, botId), {
     // 笔记引用打开时回到当前 Vault 原文；Vault 切换后旧引用直接失效。
@@ -265,9 +271,10 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
     await runTurn(ownerId, botId, prompt, source)
   }
 
+  /** 快照 = 档案 + 最近一页对话；更早的消息由界面向上翻页时再取。 */
   async function snapshotOf(ownerId: string, bot: BotRecord): Promise<BotSnapshot> {
-    const messages = await readBotMessages(store.dirs(ownerId, bot.id))
-    return { bot, items: buildChatItems(messages) }
+    const { items, start, end, total, generation } = await history.read(store.dirs(ownerId, bot.id), { kind: 'latest' })
+    return { bot, items, page: { start, end, total, generation } }
   }
 
   async function snapshotsOf(ownerId: string, bots: BotRecord[]): Promise<BotSnapshot[]> {
@@ -347,9 +354,11 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
       running.set(key, live)
       publishRunning(ownerId)
       try {
-        const snapshot = await live.done
-        options.push?.(snapshot as BotSnapshot)
-        return snapshot as BotSnapshot
+        // 一轮结束后重新按分页读取：推给界面的永远是「最近一页」，而不是整段历史。
+        const done = await live.done
+        const snapshot = await snapshotOf(ownerId, done.bot as BotRecord)
+        options.push?.(snapshot)
+        return snapshot
       } finally {
         if (running.get(key) === live) running.delete(key)
         session.dispose()
@@ -397,6 +406,25 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
         return snapshotOf(ownerId, store.get(ownerId, botId))
       }
       return runTurn(ownerId, botId, text, 'user')
+    },
+    /** 向上翻页：只读 id 之前的一段，不改会话、不唤醒任何人。 */
+    history(ownerId: string, botId: string, request: BotHistoryRequest): Promise<BotHistoryPage> {
+      return history.read(store.dirs(ownerId, botId), request)
+    },
+    /** 资料库图片的缩略图：只认当前 Bot 已入库、未删除的图片，原图路径不出主进程。 */
+    async libraryThumbnail(ownerId: string, botId: string, itemId: string): Promise<BotLibraryThumbnail | null> {
+      store.dirs(ownerId, botId)
+      const item = libraries.get(ownerId, botId, itemId)
+      if (!item || item.deletedAt || item.vaultRef || item.kind !== 'media') return null
+      let path: string
+      try {
+        path = libraries.itemPath(ownerId, botId, item)
+      } catch {
+        return null
+      }
+      const thumbnail = await thumbnails.get(path, item.mimeType)
+      // 压缩期间条目可能被删除：以返回时的状态为准。
+      return libraries.get(ownerId, botId, itemId)?.deletedAt ? null : thumbnail
     },
     /** 自动介绍复用正常对话流程；传入隐藏提示，是否已有历史要等排到队首再判断。 */
     introduce(ownerId: string, botId: string): Promise<BotSnapshot> {
