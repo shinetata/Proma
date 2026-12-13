@@ -24,6 +24,7 @@ import { broadcastPlanningChanged } from '../planning-events'
 import { claimBotPlanningReminder, listBotPlanningOwners, listDueBotPlanningReminders } from '../planning-manager'
 import { createLibraryStore } from './library-store'
 import { createChatHistory } from './chat-history'
+import { createBotRemoval } from './bot-removal'
 import { createThumbnailCache } from './image-thumbnail'
 import type { BotLibraryHost } from './tools/attach-file'
 import type { BotDocumentsHost } from './tools/bot-documents'
@@ -36,6 +37,8 @@ const ACTIVITY_DEBOUNCE_MS = 200
 
 export interface MainBotServiceOptions {
   onNotice?: (notice: BotNotice) => void
+  /** Bot 已被删除：清通知记录等界面侧状态。 */
+  onRemoved?: (ownerId: string, botId: string) => void
   push?: (snapshot: BotSnapshot) => void
   pushActivity?: (change: { botId: string; activity: BotActivity }) => void
   pushRunning?: (change: { ownerId: string; running: string[] }) => void
@@ -57,6 +60,8 @@ export interface MainBotService {
   updateIdentity(ownerId: string, botId: string, identity: unknown): Promise<BotSnapshot>
   send(ownerId: string, botId: string, text: string): Promise<BotSnapshot>
   introduce(ownerId: string, botId: string): Promise<BotSnapshot>
+  /** 删除 Bot 及其全部数据；对话或任务在进行时拒绝，原因是可直接给用户看的中文。 */
+  remove(ownerId: string, botId: string): Promise<void>
   history(ownerId: string, botId: string, request: BotHistoryRequest): Promise<BotHistoryPage>
   libraryThumbnail(ownerId: string, botId: string, itemId: string): Promise<BotLibraryThumbnail | null>
   overview(ownerId: string): Promise<{ bots: BotRecord[]; running: { botId: string; line: string; percent: number; updatedAt: string }[]; order: string[] }>
@@ -72,6 +77,7 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
   const tasks = createTaskStore(store)
   /** 对话分页：首屏只读最近一页，向上翻页再补；索引按会话目录缓存。 */
   const history = createChatHistory({ readMessages: (dirs) => readBotMessages(dirs) })
+  /** 通知记录由 desktop-ipc 持有；删除成功后通过这个钩子清掉，不让已删除的 Bot 再冒未读。 */
   const thumbnails = createThumbnailCache()
   /** 资料库按账号/Bot 落在 Bot 数据根下；写入后只通知，不自行刷新界面。 */
   const libraries = createLibraryStore((ownerId, botId) => store.libraryRoot(ownerId, botId), {
@@ -252,6 +258,68 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
     }
   }
 
+  /** 有没有真在执行的任务：排队、运行中，或执行者（含已交付任务的追问应答者）还在跑。 */
+  function hasTaskWork(ownerId: string, botId: string): boolean {
+    return tasks.list(ownerId, botId).some((task) => (
+      task.status === 'queued'
+      || task.status === 'running'
+      || task.subagents.some((agent) => agent.status === 'running')
+    ))
+  }
+
+  /**
+   * 删除 Bot：忙的时候拒绝；通过后在该 Bot 的串行队列里清磁盘与档案，
+   * 成功后再释放内存里的分页索引、定时器与运行状态。
+   */
+  const sessionDirs = new Map<string, string>()
+  const removal = createBotRemoval({
+    isBusy: (ownerId, botId, phase) => {
+      const key = `${ownerId}:${botId}`
+      // 提交时队列里有轮次就是忙；排到删除任务自己时队列必然非空，只看真在跑的对话与任务。
+      if (running.has(key) || (phase === 'submit' && turns.isBusy(key))) return true
+      return hasTaskWork(ownerId, botId)
+    },
+    runExclusive: (key, task) => turns.run(key, task),
+    assertExists: (ownerId, botId) => { store.get(ownerId, botId) },
+    removeFromStore: async (ownerId, botId) => {
+      sessionDirs.set(`${ownerId}:${botId}`, store.dirs(ownerId, botId).sessionDir)
+      await store.remove(ownerId, botId)
+    },
+    afterRemoved: (ownerId, botId) => {
+      const key = `${ownerId}:${botId}`
+      const sessionDir = sessionDirs.get(key)
+      sessionDirs.delete(key)
+      if (sessionDir) history.forget(sessionDir)
+      const timer = pendingActivity.get(key)
+      if (timer) {
+        clearTimeout(timer)
+        pendingActivity.delete(key)
+      }
+      pushed.delete(key)
+      // 头像的「在跑」集合里去掉它，界面不必等下一次轮询；记录的是 JSON 签名，解析后再比。
+      try {
+        const prior = JSON.parse(pushedRunning.get(ownerId) ?? '[]') as string[]
+        if (prior.includes(botId)) {
+          const remaining = prior.filter((id) => id !== botId)
+          pushedRunning.set(ownerId, JSON.stringify(remaining))
+          options.pushRunning?.({ ownerId, running: remaining })
+        }
+      } catch {
+        // 推送失败不影响删除结果。
+      }
+      try {
+        options.onRemoved?.(ownerId, botId)
+      } catch (error) {
+        console.warn('[Proma Bot] 清理通知记录失败', error)
+      }
+    },
+  })
+
+  /** 删除进行中不再接受新的对话、改档案与翻页：它们会和磁盘清理抢同一批文件。 */
+  function assertNotRemoving(ownerId: string, botId: string): void {
+    if (removal.isRemoving(ownerId, botId)) throw new Error('这个 Bot 正在删除，请稍候。')
+  }
+
   function recoverOnce(ownerId: string): void {
     if (recovered.has(ownerId)) return
     recovered.add(ownerId)
@@ -291,6 +359,8 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
   ): Promise<BotSnapshot> {
     store.get(ownerId, botId)
     return turns.run(`${ownerId}:${botId}`, async () => {
+      // 排到队首时 Bot 可能已被删除，或正处于删除流程里：不再开新的一轮。
+      assertNotRemoving(ownerId, botId)
       const bot = store.get(ownerId, botId)
       // 已经有历史就不再自我介绍：用户可能重开了 App，不该被打一遍招呼。
       if (source === 'intro' && (await readBotMessages(store.dirs(ownerId, botId))).length > 0) {
@@ -309,6 +379,7 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
         saveProfile: (profile) => {
           store.updateProfile(ownerId, botId, profile)
         },
+        assertActive: () => assertNotRemoving(ownerId, botId),
         taskTools: runtime.mainTools(ownerId, botId, turn),
         activeTasks: () => runtime.activeTasks(ownerId, botId),
         web: promaWebCapabilities,
@@ -385,6 +456,7 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
     /** 用户手动改档案：与该 Bot 的对话轮次排在同一队列，避免与轮内的 update_bot 交错写入。 */
     updateProfile(ownerId: string, botId: string, profile: unknown): Promise<BotSnapshot> {
       store.get(ownerId, botId)
+      assertNotRemoving(ownerId, botId)
       return turns.run(`${ownerId}:${botId}`, () => snapshotOf(
         ownerId,
         store.updateProfile(ownerId, botId, profile as { description: string; instructions: string }),
@@ -393,6 +465,7 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
     /** 改名或换头像：与档案编辑共用每个 Bot 的串行队列，避免读改写交错。 */
     updateIdentity(ownerId: string, botId: string, identity: unknown): Promise<BotSnapshot> {
       store.get(ownerId, botId)
+      assertNotRemoving(ownerId, botId)
       return turns.run(`${ownerId}:${botId}`, () => snapshotOf(
         ownerId,
         store.updateIdentity(ownerId, botId, identity as { name: string; color: string; shape: string }),
@@ -400,6 +473,7 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
     },
     /** 用户发消息或回答问题卡：能插话就等待当前轮的结果，否则另排一轮。 */
     async send(ownerId: string, botId: string, text: string): Promise<BotSnapshot> {
+      assertNotRemoving(ownerId, botId)
       const live = running.get(`${ownerId}:${botId}`)
       if (live && await live.steer(text, 'user')) {
         await live.done
@@ -409,6 +483,7 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
     },
     /** 向上翻页：只读 id 之前的一段，不改会话、不唤醒任何人。 */
     history(ownerId: string, botId: string, request: BotHistoryRequest): Promise<BotHistoryPage> {
+      assertNotRemoving(ownerId, botId)
       return history.read(store.dirs(ownerId, botId), request)
     },
     /** 资料库图片的缩略图：只认当前 Bot 已入库、未删除的图片，原图路径不出主进程。 */
@@ -429,6 +504,9 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
     /** 自动介绍复用正常对话流程；传入隐藏提示，是否已有历史要等排到队首再判断。 */
     introduce(ownerId: string, botId: string): Promise<BotSnapshot> {
       return runTurn(ownerId, botId, BOT_INTRO_PROMPT, 'intro')
+    },
+    remove(ownerId: string, botId: string): Promise<void> {
+      return removal.remove(ownerId, botId)
     },
     /** 所有 Bot 的外观与运行概况：只读目录，不碰会话。 */
     overview(ownerId: string) {

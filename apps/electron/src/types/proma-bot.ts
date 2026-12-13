@@ -41,6 +41,8 @@ export const BOT_IPC = {
   setOrder: 'proma-bot:set-order',
   /** Bot 实际使用的渠道、模型与思考档位，界面用来显示「跑在哪」。 */
   model: 'proma-bot:model',
+  /** 删除 Bot 及其全部数据；对话或任务进行中会被拒绝。 */
+  remove: 'proma-bot:remove',
   /** 分页读对话：首屏只给最近一页，向上翻页按需补更早的消息。 */
   history: 'proma-bot:history',
   /** 资料库图片的缩略图：对话里只展示缩略图，不把整张原图交给界面。 */

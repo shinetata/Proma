@@ -69,6 +69,8 @@ export function registerBotIpc(): void {
   const notices = createBotNotificationCenter({ playSound: playBotNoticeSound })
   const mainBotService = createMainBotService(store, {
     onNotice: (notice) => notices.receive(notice),
+    // 删除成功后清掉通知账本里这个 Bot 的记录，免得入口上还挂着已删除 Bot 的未读。
+    onRemoved: (ownerId, botId) => notices.forget(ownerId, botId),
     push: (snapshot) => {
       if (getSettings().botPreviewEnabled) sendToPromaBotWindow(BOT_IPC.changed, snapshot)
     },
@@ -145,6 +147,10 @@ export function registerBotIpc(): void {
   ipcMain.handle(BOT_IPC.activity, (event, expected, botId) => {
     checkBotCaller(event)
     return mainBotService.activity(requireUserId(expected), requireBotId(botId))
+  })
+  ipcMain.handle(BOT_IPC.remove, async (event, expected, botId) => {
+    checkBotCaller(event)
+    await mainBotService.remove(requireUserId(expected), requireBotId(botId))
   })
   ipcMain.handle(BOT_IPC.history, (event, expected, botId, request) => {
     checkBotCaller(event)

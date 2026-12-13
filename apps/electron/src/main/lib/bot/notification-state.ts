@@ -64,6 +64,8 @@ export interface NoticeState {
   setView(ownerId: string, botId: string | null): void
   read(ownerId: string, botId: string, through: number): boolean
   takeTarget(ownerId: string): BotNoticeTarget | null
+  /** Bot 被删除：清掉它的未读记录与待跳转目标，不再提醒一个已经不存在的 Bot。 */
+  forget(ownerId: string, botId: string): void
 }
 
 function emptyLedger(): Ledger {
@@ -270,6 +272,15 @@ export function createNoticeState(host: NoticeHost): NoticeState {
       if (through <= entry.read) return true
       save(ownerId, { ...data, bots: { ...data.bots, [botId]: { ...entry, read: through } } })
       return true
+    },
+    forget(ownerId, botId) {
+      // 删除时不要求入口开着：入口被关掉也得清掉账本，免得重开后冒出已删除 Bot 的未读。
+      const data = ledger(ownerId)
+      if (pending?.target.botId === botId) pending = null
+      if (view?.botId === botId) view = null
+      if (!Object.hasOwn(data.bots, botId)) return
+      const { [botId]: _removed, ...bots } = data.bots
+      save(ownerId, { ...data, bots })
     },
     takeTarget(ownerId) {
       access(ownerId)

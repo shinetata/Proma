@@ -54,6 +54,30 @@ describe('Bot 档案目录', () => {
     expect(renamed.instructions).toBe('三段以内')
   })
 
+  test('删除档案只去掉那一个 Bot，删到空列表也不重建默认 Bot', () => {
+    let next = 0
+    const catalog = createBotCatalog(memoryStorage(), () => ['aaaaaaaa', 'bbbbbbbb'][next++] ?? 'cccccccc')
+    const [first] = catalog.ensureDefault('local')
+    const second = catalog.create('local', { name: '写作', color: 'rose' })
+
+    catalog.remove('local', first!.id)
+    expect(catalog.list('local').map((bot) => bot.id)).toEqual([second.id])
+    expect(() => catalog.get('local', first!.id)).toThrow('找不到这个 Bot')
+
+    catalog.remove('local', second.id)
+    expect(catalog.list('local')).toEqual([])
+    expect(catalog.ensureDefault('local')).toEqual([])
+  })
+
+  test('删除不存在的 Bot 报错且不写盘', () => {
+    const storage = memoryStorage()
+    const catalog = createBotCatalog(storage, FIXED)
+    catalog.ensureDefault('local')
+    const before = storage.data['local']
+    expect(() => catalog.remove('local', 'bot_00000000')).toThrow('找不到这个 Bot')
+    expect(storage.data['local']).toBe(before)
+  })
+
   test('目录属于别的账号时拒绝读取，不覆盖已有数据', () => {
     const storage = memoryStorage()
     const catalog = createBotCatalog(storage, FIXED)

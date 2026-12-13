@@ -429,6 +429,8 @@ export interface ElectronAPI {
     create: (owner: string, input: BotCreateInput) => Promise<BotSnapshot>
     updateProfile: (owner: string, botId: string, profile: BotProfileInput) => Promise<BotSnapshot>
     updateIdentity: (owner: string, botId: string, identity: BotIdentityInput) => Promise<BotSnapshot>
+    /** 删除 Bot 及其全部数据；对话或任务进行中时 reject，message 可直接给用户看。 */
+    remove: (owner: string, botId: string) => Promise<void>
     send: (owner: string, botId: string, text: string) => Promise<BotSnapshot>
     introduce: (owner: string, botId: string) => Promise<BotSnapshot>
     resolveIntervention: (owner: string, botId: string, taskId: string, requestId: string, allow: boolean) => Promise<void>
@@ -1686,6 +1688,7 @@ const electronAPI: ElectronAPI = {
     updateIdentity: (owner: string, botId: string, identity: BotIdentityInput) => {
       return ipcRenderer.invoke(BOT_IPC.updateIdentity, owner, botId, identity)
     },
+    remove: (owner: string, botId: string) => ipcRenderer.invoke(BOT_IPC.remove, owner, botId),
     send: (owner: string, botId: string, text: string) => ipcRenderer.invoke(BOT_IPC.send, owner, botId, text),
     introduce: (owner: string, botId: string) => ipcRenderer.invoke(BOT_IPC.introduce, owner, botId),
     resolveIntervention: (owner: string, botId: string, taskId: string, requestId: string, allow: boolean) => {

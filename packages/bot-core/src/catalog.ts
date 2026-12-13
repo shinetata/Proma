@@ -62,6 +62,11 @@ export interface BotCatalog {
   ensureDefault(ownerId: string): BotRecord[]
   updateProfile(ownerId: string, botId: string, profile: unknown): BotRecord
   updateIdentity(ownerId: string, botId: string, identity: unknown): BotRecord
+  /**
+   * 删除一份档案。`defaultBotInitialized` 保持原值：删到空列表也不会在下次打开时重建默认 Bot。
+   * 这里只管目录本身；会话、任务与资料库等磁盘数据由调用方清理。
+   */
+  remove(ownerId: string, botId: string): void
 }
 
 function fail(): never {
@@ -236,6 +241,12 @@ export function createBotCatalog(
       bot.instructions = parsed.instructions
       save(catalog)
       return copy(bot)
+    },
+    remove(ownerId: string, botId: string): void {
+      const catalog = load(ownerId)
+      find(catalog, botId)
+      catalog.bots = catalog.bots.filter((bot) => bot.id !== botId)
+      save(catalog)
     },
     /** 只替换名称与头像；其他字段和对话历史不受影响。 */
     updateIdentity(ownerId: string, botId: string, identity: unknown): BotRecord {

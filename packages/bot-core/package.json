@@ -1,6 +1,6 @@
 {
   "name": "@proma/bot-core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "AGPL-3.0-only",
   "description": "Proma Bot 的共享领域模型：身份、目录、任务板与提示词，主进程与界面共用",
   "type": "module",
