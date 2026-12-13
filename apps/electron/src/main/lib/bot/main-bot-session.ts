@@ -20,6 +20,8 @@ import { openPiSession, readSessionMessages, type BotPiSession, type PiHistoryMe
 import { createWebResearchTools, WEB_TOOL_NAMES } from './tools/web-research'
 import { createPlanningTools, PLANNING_GUIDANCE, PLANNING_TOOL_NAMES, type BotPlanningHost } from './tools/planning'
 import { createLibraryTools, LIBRARY_GUIDANCE, LIBRARY_TOOL_NAMES, type BotLibraryHost } from './tools/attach-file'
+import { createDocumentTools, DOCUMENT_GUIDANCE, type BotDocumentsHost } from './tools/bot-documents'
+import { createImageTools, IMAGE_GUIDANCE, type BotImageHost } from './tools/generate-image'
 import type { WebCapabilities } from './tools/proma-web-capabilities'
 
 /** 模型用它把职责与指令写回档案。 */
@@ -82,6 +84,10 @@ export interface OpenBotSessionDeps {
   planning?: BotPlanningHost
   /** 资料库：开关、允许目录与存储都由调用方注入，会话本身不碰 Electron。 */
   library?: BotLibraryHost
+  /** Obsidian 笔记与 Excalidraw 画布：Vault 与开关由调用方注入。 */
+  documents?: BotDocumentsHost
+  /** 图片生成：Proma Cloud 凭据与资料库由调用方注入。 */
+  image?: BotImageHost
 }
 
 /**
@@ -138,6 +144,9 @@ export async function openBotSession(deps: OpenBotSessionDeps): Promise<BotPiSes
   const library = deps.library ? createLibraryTools(deps.library) : []
   // 开关关着时不注入规则，避免提示词里出现不可用的能力。
   const libraryOn = Boolean(deps.library?.settings().enabled)
+  // 笔记、画布与图片按实际注册结果决定是否注入规则与放行，没注册的能力不出现在提示词里。
+  const documents = deps.documents ? createDocumentTools(deps.documents) : []
+  const images = deps.image ? createImageTools(deps.image) : []
 
   return openPiSession({
     ownerId: deps.ownerId,
@@ -148,11 +157,11 @@ export async function openBotSession(deps: OpenBotSessionDeps): Promise<BotPiSes
     workDir: deps.workDir,
     agentDir: deps.agentDir,
     // 任务工具开着才追加派活规则，否则提示词里会出现不可用的工具。
-    systemPrompt: () => [botSystemPrompt(deps.readProfile(), taskTools.length > 0), planningOn ? PLANNING_GUIDANCE : '', libraryOn ? LIBRARY_GUIDANCE : ''].filter(Boolean).join('\n'),
+    systemPrompt: () => [botSystemPrompt(deps.readProfile(), taskTools.length > 0), planningOn ? PLANNING_GUIDANCE : '', libraryOn ? LIBRARY_GUIDANCE : '', documents.length ? DOCUMENT_GUIDANCE : '', images.length ? IMAGE_GUIDANCE : ''].filter(Boolean).join('\n'),
     ...(taskTools.length
       ? { turnContext: () => tasksContextBlock(deps.activeTasks?.() ?? '') }
       : {}),
-    customTools: [askTool, saveTool, ...taskTools, ...webTools, ...planning, ...library],
+    customTools: [askTool, saveTool, ...taskTools, ...webTools, ...planning, ...library, ...documents, ...images],
     noTools: 'all',
     allowTools: [
       ASK_USER_TOOL,
@@ -161,6 +170,8 @@ export async function openBotSession(deps: OpenBotSessionDeps): Promise<BotPiSes
       ...(deps.web ? [...WEB_TOOL_NAMES] : []),
       ...(planningOn ? [...PLANNING_TOOL_NAMES] : []),
       ...(libraryOn ? [...LIBRARY_TOOL_NAMES] : []),
+      ...documents.map((tool) => tool.name),
+      ...images.map((tool) => tool.name),
     ],
   })
 }
