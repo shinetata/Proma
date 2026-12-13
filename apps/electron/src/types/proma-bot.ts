@@ -41,6 +41,10 @@ export const BOT_IPC = {
   setOrder: 'proma-bot:set-order',
   /** Bot 实际使用的渠道、模型与思考档位，界面用来显示「跑在哪」。 */
   model: 'proma-bot:model',
+  /** 分页读对话：首屏只给最近一页，向上翻页按需补更早的消息。 */
+  history: 'proma-bot:history',
+  /** 资料库图片的缩略图：对话里只展示缩略图，不把整张原图交给界面。 */
+  libraryThumbnail: 'proma-bot:library-thumbnail',
 } as const
 
 /** Bot 的模型配置：渠道 + 模型 + 思考强度。 */
@@ -53,10 +57,60 @@ export interface BotModelInfo {
   thinkingLevel: string
 }
 
-/** 一个 Bot 的完整快照：档案 + 投影后的对话条目。 */
+/** 对话里的一张交付卡片，与工具结果 details.libraryItems 同形。 */
+export interface BotLibraryCard {
+  id: string
+  name: string
+  title: string
+  size: number
+  mimeType: string
+  uri: string
+  date: string
+}
+
+/** 一组交付卡片：归在发起工具调用的那条助手消息之后，id 为 `msg_<n>:files`。 */
+export interface BotChatFilesItem {
+  kind: 'files'
+  id: string
+  items: BotLibraryCard[]
+}
+
+/** 对话列表里的一行：文字消息、问题卡或交付卡片。 */
+export type BotChatRow = ChatItem | BotChatFilesItem
+
+/**
+ * 对话窗口在全部行里的位置。
+ * generation 相同表示这之前的行没有变，界面可以把新旧两页按位置拼起来；不同就整体换成新页。
+ */
+export interface BotHistoryWindow {
+  start: number
+  end: number
+  total: number
+  generation: string
+}
+
+/** 一页对话：window 描述位置，items 是 [start, end) 里的行。 */
+export interface BotHistoryPage extends BotHistoryWindow {
+  items: BotChatRow[]
+}
+
+/** 分页请求：latest 取最近一页；older 取某一行之前的一段（id 是界面已有的第一行）。 */
+export type BotHistoryRequest =
+  | { kind: 'latest' }
+  | { kind: 'older'; id: string }
+
+/** 一个 Bot 的快照：档案 + 最近一页对话。 */
 export interface BotSnapshot {
   bot: BotRecord
-  items: ChatItem[]
+  items: BotChatRow[]
+  /** 这一页在全部对话里的位置；旧版主进程不带时，界面按整段历史处理。 */
+  page?: BotHistoryWindow
+}
+
+/** 缩略图：只含压缩后的小图，不含原图路径。 */
+export interface BotLibraryThumbnail {
+  mimeType: string
+  base64: string
 }
 
 /** 列表页用的外观信息；不含对话。 */

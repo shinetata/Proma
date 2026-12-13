@@ -212,6 +212,9 @@ import type {
   TrayOpenAgentSessionData,
   NotificationSoundType,
   BotSnapshot,
+  BotHistoryPage,
+  BotHistoryRequest,
+  BotLibraryThumbnail,
   BotCreateInput,
   BotProfileInput,
   BotIdentityInput,
@@ -430,6 +433,10 @@ export interface ElectronAPI {
     introduce: (owner: string, botId: string) => Promise<BotSnapshot>
     resolveIntervention: (owner: string, botId: string, taskId: string, requestId: string, allow: boolean) => Promise<void>
     activity: (owner: string, botId: string) => Promise<BotActivitySnapshot>
+    /** 分页读对话：latest 取最近一页，older 取某一行之前的一段。 */
+    history: (owner: string, botId: string, request: BotHistoryRequest) => Promise<BotHistoryPage>
+    /** 资料库图片的缩略图；不可用时为 null。 */
+    libraryThumbnail: (owner: string, botId: string, itemId: string) => Promise<BotLibraryThumbnail | null>
     overview: (owner: string) => Promise<BotOverview>
     model: () => Promise<BotModelInfo>
     running: (owner: string) => Promise<BotRunningSnapshot>
@@ -1685,6 +1692,8 @@ const electronAPI: ElectronAPI = {
       return ipcRenderer.invoke(BOT_IPC.resolveIntervention, owner, botId, taskId, requestId, allow)
     },
     activity: (owner: string, botId: string) => ipcRenderer.invoke(BOT_IPC.activity, owner, botId),
+    history: (owner: string, botId: string, request: BotHistoryRequest) => ipcRenderer.invoke(BOT_IPC.history, owner, botId, request),
+    libraryThumbnail: (owner: string, botId: string, itemId: string) => ipcRenderer.invoke(BOT_IPC.libraryThumbnail, owner, botId, itemId),
     overview: (owner: string) => ipcRenderer.invoke(BOT_IPC.overview, owner),
     model: () => ipcRenderer.invoke(BOT_IPC.model),
     running: (owner: string) => ipcRenderer.invoke(BOT_IPC.running, owner),
