@@ -318,6 +318,8 @@ export interface AppSettings {
   notificationSounds?: NotificationSoundSettings
   /** 是否启用 Proma Bot 入口（实验功能，默认关闭） */
   botPreviewEnabled?: boolean
+  /** Bot 的文件交付与资料库能力，默认开启；只在 Bot 入口启用后生效 */
+  botLibraryEnabled?: boolean
   /** Bot 独立窗口的位置与打开状态，重启后按它恢复 */
   botWindowState?: {
     x: number
