@@ -209,6 +209,45 @@ describe('GPT-6.2 Sol / Astra reasoning profile', () => {
   })
 })
 
+describe('GPT-6.3 Astra reasoning profile', () => {
+  test('Given gpt-6.3-astra When 双 transport Then 命中 Astra 同档位 profile', () => {
+    for (const transport of ['openai-completions', 'openai-responses'] as const) {
+      const profile = resolveReasoningProfile({ modelId: 'gpt-6.3-astra', transport })
+      expect(profile?.id).toBe('openai-reasoning-astra')
+      expect(profile?.levels).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+      expect(profile?.defaultLevel).toBe('low')
+      expect(profile?.encodings[transport]?.effortMap).toMatchObject({ off: 'low', minimal: 'low', xhigh: 'xhigh', max: 'max' })
+    }
+  })
+
+  test('Given 版本化 ID 与大小写空白 When 解析 Then 归一为同一 profile', () => {
+    for (const modelId of ['gpt-6.3-astra-1', ' GPT-6.3-Astra ', 'gpt-6.3-astra[1m]']) {
+      expect(resolveReasoningProfile({ modelId, transport: 'openai-responses' })?.id).toBe('openai-reasoning-astra')
+    }
+  })
+
+  test('Given off 或 minimal When 归一 Then 落到 low，其余档位保持原样', () => {
+    const profile = resolveReasoningProfile({ modelId: 'gpt-6.3-astra', transport: 'openai-responses' })!
+    expect(profile.normalize(undefined)).toBe('low')
+    expect(profile.normalize('off')).toBe('low')
+    expect(profile.normalize('minimal')).toBe('low')
+    expect(profile.normalize('medium')).toBe('medium')
+    expect(profile.normalize('max')).toBe('max')
+  })
+
+  test('Given 相近 ID When 解析 Then 不误伤', () => {
+    for (const id of ['gpt-6.3-astra-preview', 'gpt-6.3-sol', 'gpt-63-astra', 'gpt-6.3-astrax', 'gpt-6.30-astra']) {
+      expect(resolveReasoningProfile({ modelId: id, transport: 'openai-responses' })).toBeUndefined()
+    }
+  })
+
+  test('Given GPT-6.3 Astra When 推断上下文窗口 Then 与商业版一致为 272K', () => {
+    expect(inferContextWindow('gpt-6.3-astra')).toBe(272_000)
+    expect(inferCodexAlignedGPT5ContextWindow('gpt-6.3-astra')).toBe(272_000)
+    expect(inferCodexAlignedGPT5ContextWindow('gpt-6.3-astra-1')).toBeUndefined()
+  })
+})
+
 describe('Gemini 4 Argon / Carbon reasoning profile', () => {
   test('Given google 渠道 When 推断 transport Then 归为 google-generative-ai', () => {
     expect(inferReasoningTransport('google')).toBe('google-generative-ai')

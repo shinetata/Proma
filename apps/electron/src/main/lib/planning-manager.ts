@@ -48,7 +48,7 @@ interface SqliteDatabase { exec(sql: string): void; prepare(sql: string): Sqlite
 interface SqliteModule { DatabaseSync: new (path: string) => SqliteDatabase }
 
 type TodoRow = {
-  id: string; title: string; notes: string | null; status: 'open' | 'completed'; priority: 'low' | 'medium' | 'high'
+  id: string; title: string; notes: string | null; status: 'open' | 'completed' | 'abandoned'; priority: 'low' | 'medium' | 'high'
   due_at: number | null; group_id: string | null; workspace_id: string | null; native_connection_id: string | null
   created_at: number; updated_at: number; completed_at: number | null
 }
@@ -143,7 +143,13 @@ function withPlanningTransaction<T>(work: () => T): T {
   }
 }
 
-const PLANNING_SCHEMA_VERSION = 10
+/**
+ * 与商业版共用 planning.db 时的 schema 版本。
+ *
+ * v11 由商业版引入（todos 增加 abandoned 状态、Bot 创建来源表）；
+ * 本构建必须能读懂并继续写入同一份库，否则会在启动时就以版本过高拒绝打开。
+ */
+const PLANNING_SCHEMA_VERSION = 11
 
 /** EventKit 的内部 locator、marker 与 lastModifiedDate 不属于用户可编辑内容，不能参与双向基线。 */
 export function planningNativeCalendarHash(item: Pick<PlanningNativeExternalItem, 'title' | 'notes' | 'startAt' | 'endAt' | 'allDay'>): string {
@@ -158,6 +164,11 @@ function migrateDatabase(db: SqliteDatabase): void {
   const versionRow = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined
   let version = versionRow?.user_version ?? 0
   if (version > PLANNING_SCHEMA_VERSION) throw new Error('任务/日程数据版本高于当前 Proma，无法安全打开')
+
+  // v11 要重建 todos 表；外键在 DROP TABLE 时会把 todo_tags 级联删掉、
+  // 把 calendar_events.todo_id 置空，因此迁移期间必须先关外键，结束后再打开。
+  const needsForeignKeyOff = version < PLANNING_SCHEMA_VERSION
+  if (needsForeignKeyOff) db.exec('PRAGMA foreign_keys = OFF')
 
   db.exec('BEGIN IMMEDIATE')
   try {
@@ -388,10 +399,43 @@ function migrateDatabase(db: SqliteDatabase): void {
       db.exec('PRAGMA user_version = 10')
       version = 10
     }
+    if (version < 11) {
+      // v11 与商业版保持一致：todos 接受 abandoned（Bot 主动放弃的清单项），
+      // 并新增 Bot 创建来源表，商业版的到期提醒依赖它。重建 todos 前外键已关闭。
+      db.exec(`
+        CREATE TABLE todos_v11 (
+          id TEXT PRIMARY KEY, title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 500), notes TEXT,
+          status TEXT NOT NULL CHECK(status IN ('open', 'completed', 'abandoned')), priority TEXT NOT NULL CHECK(priority IN ('low', 'medium', 'high')),
+          due_at INTEGER, group_id TEXT REFERENCES planning_groups(id) ON DELETE SET NULL, workspace_id TEXT,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, completed_at INTEGER, native_connection_id TEXT
+        );
+        INSERT INTO todos_v11 (id, title, notes, status, priority, due_at, group_id, workspace_id, created_at, updated_at, completed_at, native_connection_id)
+          SELECT id, title, notes, status, priority, due_at, group_id, workspace_id, created_at, updated_at, completed_at, native_connection_id FROM todos;
+        DROP TABLE todos;
+        ALTER TABLE todos_v11 RENAME TO todos;
+        CREATE INDEX IF NOT EXISTS todos_status_due_at_idx ON todos(status, due_at);
+        CREATE INDEX IF NOT EXISTS todos_group_id_idx ON todos(group_id);
+        CREATE INDEX IF NOT EXISTS todos_native_connection_idx ON todos(native_connection_id);
+        UPDATE planning_reminders SET status='completed' WHERE status='pending' AND target_type='todo'
+          AND target_id IN (SELECT id FROM todos WHERE status <> 'open');
+        CREATE TABLE IF NOT EXISTS planning_bot_creators (
+          todo_id TEXT UNIQUE REFERENCES todos(id) ON DELETE CASCADE,
+          event_id TEXT UNIQUE REFERENCES calendar_events(id) ON DELETE CASCADE,
+          owner_id TEXT NOT NULL, bot_id TEXT NOT NULL, lead_ms INTEGER, notified_for INTEGER,
+          CHECK ((todo_id IS NULL) <> (event_id IS NULL))
+        );
+        CREATE INDEX IF NOT EXISTS planning_bot_owner_idx ON planning_bot_creators(owner_id);
+        PRAGMA user_version = 11;
+      `)
+      if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('任务/日程迁移关联校验失败')
+      version = 11
+    }
     db.exec('COMMIT')
   } catch (error) {
     try { db.exec('ROLLBACK') } catch { /* migration transaction already rolled back */ }
     throw error
+  } finally {
+    if (needsForeignKeyOff) db.exec('PRAGMA foreign_keys = ON')
   }
 }
 
@@ -1184,7 +1228,7 @@ export function touchTodoSession(todoId: string, sessionId: string): void {
     ON CONFLICT(todo_id, session_id) DO UPDATE SET last_touched_at = excluded.last_touched_at
   `).run({ todoId, sessionId, now })
 }
-export function createTodo(input: CreateTodoInput): Todo {
+export function createTodo(input: CreateTodoInput, creator?: BotPlanningCreator): Todo {
   assertTimestamp(input.dueAt, 'dueAt')
   if (input.reminders) assertReminderInputs(input.reminders)
   if (input.tagIds) assertTagIdsExist(input.tagIds)
@@ -1202,6 +1246,7 @@ export function createTodo(input: CreateTodoInput): Todo {
     if (input.reminders) createReminders('todo', todo.id, input.reminders, 'manual')
     else if (todo.dueAt) createReminders('todo', todo.id, [{ triggerAt: todo.dueAt }], 'todo_due_at')
     if (input.sessionId) touchTodoSession(todo.id, input.sessionId)
+    if (creator) saveBotPlanningCreator('todo', todo.id, creator)
     enqueuePlanningSync('todo', todo.id, 'upsert', now)
   })
   return getTodo(todo.id)!
@@ -1234,6 +1279,7 @@ export function updateTodo(input: UpdateTodoInput): Todo | undefined {
     if ((result.changes ?? 0) === 0) throw new Error(PLANNING_CONFLICT_ERROR)
     if (input.tagIds !== undefined) replaceTags('todo', old.id, input.tagIds)
     if (input.dueAt !== undefined && old.dueAt !== updated.dueAt) syncTodoDueAtReminder(old.id, updated.dueAt, updated.updatedAt)
+    if (input.dueAt !== undefined && old.dueAt !== updated.dueAt) refreshBotReminderLead('todo', old.id)
     if (status === 'completed' && old.status !== 'completed') setTodoRemindersCompleted(old.id, updated.updatedAt)
     enqueuePlanningSync('todo', old.id, 'upsert', updated.updatedAt)
   })
@@ -1258,7 +1304,7 @@ export function listCalendarEvents(query: CalendarEventListQuery = {}): Calendar
   return hydrateCalendarEvents(getDatabase().prepare(`SELECT * FROM calendar_events ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY start_at ${limit ? 'LIMIT :limit' : ''}`).all(params) as CalendarEventRow[])
 }
 export function getCalendarEvent(id: string): CalendarEvent | undefined { const row = getDatabase().prepare('SELECT * FROM calendar_events WHERE id=:id').get({ id }) as CalendarEventRow | undefined; return row ? calendarEventFromRow(row) : undefined }
-export function createCalendarEvent(input: CreateCalendarEventInput): CalendarEvent {
+export function createCalendarEvent(input: CreateCalendarEventInput, creator?: BotPlanningCreator): CalendarEvent {
   assertTimestamp(input.startAt, 'startAt')
   assertTimestamp(input.endAt, 'endAt')
   if (input.endAt && input.endAt < input.startAt) throw new Error('日程 endAt 不能早于 startAt')
@@ -1275,6 +1321,7 @@ export function createCalendarEvent(input: CreateCalendarEventInput): CalendarEv
     getDatabase().prepare(`INSERT INTO calendar_events (id,title,notes,start_at,end_at,all_day,calendar_group_id,workspace_id,todo_id,created_at,updated_at) VALUES (:id,:title,:notes,:startAt,:endAt,:allDay,:groupId,:workspaceId,:todoId,:createdAt,:updatedAt)`).run({ id: event.id, title: event.title, notes: event.notes ?? null, startAt: event.startAt, endAt: event.endAt ?? null, allDay: event.allDay ? 1 : 0, groupId: event.groupId ?? null, workspaceId: event.workspaceId ?? null, todoId: event.todoId ?? null, createdAt: event.createdAt, updatedAt: event.updatedAt })
     if (input.tagIds !== undefined) replaceTags('calendar_event', event.id, input.tagIds)
     if (input.reminders) createReminders('calendar_event', event.id, input.reminders)
+    if (creator) saveBotPlanningCreator('calendar_event', event.id, creator)
     enqueuePlanningSync('calendar_event', event.id, 'upsert', now)
   })
   return getCalendarEvent(event.id)!
@@ -1307,6 +1354,8 @@ export function updateCalendarEvent(input: UpdateCalendarEventInput): CalendarEv
     const result = getDatabase().prepare(`UPDATE calendar_events SET title=:title,notes=:notes,start_at=:startAt,end_at=:endAt,all_day=:allDay,calendar_group_id=:groupId,workspace_id=:workspaceId,todo_id=:todoId,updated_at=:updatedAt WHERE id=:id${input.expectedUpdatedAt === undefined ? '' : ' AND updated_at=:expectedUpdatedAt'}`).run(params) as { changes?: number }
     if ((result.changes ?? 0) === 0) throw new Error(PLANNING_CONFLICT_ERROR)
     if (input.tagIds !== undefined) replaceTags('calendar_event', old.id, input.tagIds)
+    // 开始时间变了，Bot 的提前提醒窗口要跟着重算。
+    if (input.startAt !== undefined && old.startAt !== updated.startAt) refreshBotReminderLead('calendar_event', old.id)
     enqueuePlanningSync('calendar_event', old.id, 'upsert', updated.updatedAt)
   })
   return getCalendarEvent(old.id)
@@ -1327,6 +1376,7 @@ function createPlanningReminderWithOrigin(input: CreatePlanningReminderRequest, 
   assertTimestamp(input.triggerAt, 'triggerAt'); if (input.targetType === 'todo' ? !getTodo(input.targetId) : !getCalendarEvent(input.targetId)) throw new Error('提醒目标不存在')
   const now = Date.now(); const reminder: PlanningReminder = { id: randomUUID(), targetType: input.targetType, targetId: input.targetId, triggerAt: input.triggerAt, status: 'pending', origin, createdAt: now, updatedAt: now }
   getDatabase().prepare(`INSERT INTO planning_reminders (id,target_type,target_id,trigger_at,status,origin,created_at,updated_at) VALUES (:id,:targetType,:targetId,:triggerAt,:status,:origin,:createdAt,:updatedAt)`).run({ id: reminder.id, targetType: reminder.targetType, targetId: reminder.targetId, triggerAt: reminder.triggerAt, status: reminder.status, origin: reminder.origin, createdAt: reminder.createdAt, updatedAt: reminder.updatedAt })
+  if (origin === 'manual') refreshBotReminderLead(reminder.targetType, reminder.targetId)
   return reminder
 }
 
@@ -1377,4 +1427,88 @@ export function claimDuePlanningReminders(now = Date.now()): ActivePlanningRemin
   const result: ActivePlanningReminder[] = []
   for (const row of rows) { getDatabase().prepare('UPDATE planning_reminders SET last_notified_at=:now,updated_at=:now WHERE id=:id').run({ id: row.id, now }); const target = row.target_type === 'todo' ? getTodo(row.target_id) : getCalendarEvent(row.target_id); if (target) result.push({ ...reminderFromRow({ ...row, last_notified_at: now, updated_at: now }), targetTitle: target.title, group: target.group, tags: target.tags }) }
   return result
+}
+
+// ===== Bot 创建的计划与到期提醒 =====
+
+/** Bot 创建清单/日程时记录的来源，用来在其原会话里提前提醒。 */
+export interface BotPlanningCreator { ownerId: string, botId: string }
+
+export interface DueBotPlanningReminder {
+  ownerId: string
+  botId: string
+  targetType: 'todo' | 'calendar_event'
+  targetId: string
+  deadline: number
+  triggerAt: number
+}
+
+/** 没有手动提醒时，Bot 默认在到期前 10 分钟被叫醒。 */
+export const DEFAULT_BOT_PLANNING_LEAD_MS = 10 * 60_000
+
+function saveBotPlanningCreator(targetType: 'todo' | 'calendar_event', targetId: string, creator: BotPlanningCreator): void {
+  if (!creator.ownerId.trim() || !creator.botId.trim()) throw new Error('创建者账号或 Bot 标识缺失')
+  getDatabase().prepare('INSERT INTO planning_bot_creators (todo_id,event_id,owner_id,bot_id) VALUES (:todoId,:eventId,:ownerId,:botId)')
+    .run({ todoId: targetType === 'todo' ? targetId : null, eventId: targetType === 'calendar_event' ? targetId : null, ownerId: creator.ownerId, botId: creator.botId })
+  refreshBotReminderLead(targetType, targetId)
+}
+
+/**
+ * 用「目标时间前最早的手动提醒」反推 Bot 的提前量；
+ * 没有更早的提醒就留空，由查询时的默认 10 分钟兜底。
+ */
+function refreshBotReminderLead(targetType: 'todo' | 'calendar_event', targetId: string): void {
+  const deadline = targetType === 'todo'
+    ? '(SELECT due_at FROM todos WHERE id=:targetId)'
+    : '(SELECT start_at FROM calendar_events WHERE id=:targetId)'
+  getDatabase().prepare(`UPDATE planning_bot_creators SET lead_ms=(
+    SELECT ${deadline} - MIN(COALESCE(snoozed_until,trigger_at)) FROM planning_reminders
+    WHERE target_type=:targetType AND target_id=:targetId AND status='pending' AND origin='manual'
+      AND COALESCE(snoozed_until,trigger_at) < ${deadline}
+  ) WHERE ${targetType === 'todo' ? 'todo_id' : 'event_id'}=:targetId`).run({ targetType, targetId })
+}
+
+/**
+ * 到期需要叫醒 Bot 的计划：窗口已到、还没到期、且这一轮到期时间还没通知过。
+ * 清单只算仍未完成的；被删除或已完成的条目自然不再命中。
+ */
+export function listDueBotPlanningReminders(ownerId: string, now = Date.now()): DueBotPlanningReminder[] {
+  return getDatabase().prepare(`
+    SELECT c.owner_id AS ownerId, c.bot_id AS botId,
+           CASE WHEN t.id IS NULL THEN 'calendar_event' ELSE 'todo' END AS targetType,
+           COALESCE(t.id, e.id) AS targetId,
+           COALESCE(t.due_at, e.start_at) AS deadline,
+           COALESCE(t.due_at, e.start_at) - COALESCE(c.lead_ms, :defaultLead) AS triggerAt
+    FROM planning_bot_creators c
+    LEFT JOIN todos t ON t.id = c.todo_id AND t.status = 'open'
+    LEFT JOIN calendar_events e ON e.id = c.event_id
+    WHERE c.owner_id = :ownerId AND triggerAt <= :now AND deadline > :now AND c.notified_for IS NOT deadline
+    ORDER BY deadline
+  `).all({ ownerId, now, defaultLead: DEFAULT_BOT_PLANNING_LEAD_MS }) as unknown as DueBotPlanningReminder[]
+}
+
+/** 认领一条提醒：标记已通知，返回给 Bot 的提醒内容；期间被改期或删除则不返回。 */
+export function claimBotPlanningReminder(reminder: DueBotPlanningReminder, now = Date.now()): { targetType: DueBotPlanningReminder['targetType'], title: string, deadline: number, allDay: boolean } | undefined {
+  return withPlanningTransaction(() => {
+    const current = listDueBotPlanningReminders(reminder.ownerId, now).find((item) =>
+      item.botId === reminder.botId && item.targetType === reminder.targetType
+      && item.targetId === reminder.targetId && item.deadline === reminder.deadline)
+    if (!current) return undefined
+    const target = current.targetType === 'todo' ? getTodo(current.targetId) : getCalendarEvent(current.targetId)
+    if (!target) return undefined
+    getDatabase().prepare(`UPDATE planning_bot_creators SET notified_for=:deadline WHERE ${current.targetType === 'todo' ? 'todo_id' : 'event_id'}=:targetId`)
+      .run({ deadline: current.deadline, targetId: current.targetId })
+    return {
+      targetType: current.targetType,
+      title: target.title,
+      deadline: current.deadline,
+      allDay: 'allDay' in target ? target.allDay : false,
+    }
+  })
+}
+
+/** 现有 Bot 创建记录的账号列表，供调度器按账号扫描到期提醒。 */
+export function listBotPlanningOwners(): string[] {
+  return (getDatabase().prepare('SELECT DISTINCT owner_id AS ownerId FROM planning_bot_creators').all() as Array<{ ownerId: string }>)
+    .map((row) => row.ownerId)
 }

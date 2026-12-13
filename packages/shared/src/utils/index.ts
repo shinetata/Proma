@@ -24,6 +24,7 @@ export {
   CODEX_GPT_54_MINI_CONTEXT_WINDOW,
   CODEX_GPT_56_CONTEXT_WINDOW,
   CODEX_GPT_62_SOL_CONTEXT_WINDOW,
+  CODEX_GPT_63_ASTRA_CONTEXT_WINDOW,
   CODEX_GPT_6_CONTEXT_WINDOW,
   inferCodexAlignedGPT5ContextWindow,
   supports1MContext,
@@ -36,6 +37,7 @@ export {
   isGpt61SolFamily,
   isGpt6LunaFamily,
   isGpt62ReasoningModel,
+  isGpt63AstraModel,
 } from './model-family'
 export { calculateContextUsageRatio } from './context-usage'
 export { getMemtensorMiniMaxM4CompletionsBaseUrl, isMiniMaxM4Model, MINIMAX_M4_MAX_OUTPUT_TOKENS } from './minimax-model-capabilities'

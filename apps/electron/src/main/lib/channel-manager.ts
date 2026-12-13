@@ -197,6 +197,14 @@ const PRESET_MODEL_CANDIDATE_UPDATES: readonly {
     },
   },
   {
+    id: 'openai-codex-gpt-6-3-astra-v1',
+    candidates: {
+      'openai-codex': [
+        { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', enabled: true },
+      ],
+    },
+  },
+  {
     id: 'openai-codex-gpt-6-1-terra-v1',
     candidates: {
       'openai-codex': [

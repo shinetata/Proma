@@ -1,4 +1,4 @@
-import { isGpt62ReasoningModel, isGpt6AstraFamily, isGpt6LunaFamily, isGpt6SolFamily } from '../utils/model-family'
+import { isGpt62ReasoningModel, isGpt63AstraModel, isGpt6AstraFamily, isGpt6LunaFamily, isGpt6SolFamily } from '../utils/model-family'
 import type { ProviderType } from './channel'
 
 /**
@@ -109,6 +109,7 @@ export const PROMA_OFFICIAL_OPENAI_REASONING_MODEL_IDS = [
 /** 模型是否属于 Proma 官方渠道的 OpenAI reasoning 模型。 */
 export function isPromaOfficialOpenAIReasoningModel(modelId: string | undefined): boolean {
   return isGpt62ReasoningModel(modelId)
+    || isGpt63AstraModel(modelId)
     || isGpt6AstraFamily(modelId)
     || isGpt6SolFamily(modelId)
     || isGpt6LunaFamily(modelId)
@@ -122,6 +123,7 @@ export const CODEX_FAST_MODE_MODEL_IDS = [
   'gpt-6.1-sol',
   'gpt-6.2-sol',
   'gpt-6.2-astra',
+  'gpt-6.3-astra',
 ] as const
 
 /** 模型 ID 是否可通过 ChatGPT Codex OAuth 使用 Fast Mode。 */

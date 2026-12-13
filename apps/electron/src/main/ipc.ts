@@ -5857,8 +5857,8 @@ export function registerIpcHandlers(): void {
     typeof value === 'number' && Number.isFinite(value) && value > 0
   const isTodoPriority = (value: unknown): value is 'low' | 'medium' | 'high' =>
     value === 'low' || value === 'medium' || value === 'high'
-  const isTodoStatus = (value: unknown): value is 'open' | 'completed' =>
-    value === 'open' || value === 'completed'
+  const isTodoStatus = (value: unknown): value is 'open' | 'completed' | 'abandoned' =>
+    value === 'open' || value === 'completed' || value === 'abandoned'
   const parseTodoListQuery = (input: unknown): TodoListQuery => {
     if (input === undefined) return {}
     if (!input || typeof input !== 'object') throw new Error('Todo 查询参数非法')

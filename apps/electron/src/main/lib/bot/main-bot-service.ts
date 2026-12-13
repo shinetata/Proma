@@ -8,6 +8,7 @@
 import {
   buildChatItems,
   createTurnQueue,
+  HIDDEN_TURN_MARK,
   type BotRecord,
   type ChatItem,
   type TaskActivity,
@@ -19,6 +20,10 @@ import { BOT_INTRO_PROMPT, openBotSession, readBotMessages } from './main-bot-se
 import { createTaskStore } from './task-store'
 import { createTaskRuntime, type TaskRuntime } from './task-runtime'
 import { promaWebCapabilities } from './tools/proma-web-capabilities'
+import { defaultPlanningStore, type BotPlanningHost } from './tools/planning'
+import { broadcastPlanningChanged } from '../planning-events'
+import { claimBotPlanningReminder, listBotPlanningOwners, listDueBotPlanningReminders } from '../planning-manager'
+import { getSettings } from '../settings-service'
 import type { BotNotice } from '../../../types/proma-bot'
 
 const ACTIVITY_DEBOUNCE_MS = 200
@@ -163,6 +168,64 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
     onActivity: publishActivityOf,
   })
   runtime.start()
+  const reminderTimer = setInterval(() => { void tickPlanningReminders() }, 60_000)
+
+  /**
+   * Bot 的清单与日程宿主：直接读写桌面端同一份 planning 数据，
+   * 开关跟随设置里的「本地生产力工具」，改动通过既有广播刷新界面与灵动岛。
+   */
+  const botPlanningHost: BotPlanningHost = {
+    store: defaultPlanningStore,
+    settings: () => {
+      const { productivityTools } = getSettings()
+      return {
+        todosEnabled: productivityTools.todosEnabled,
+        calendarEnabled: productivityTools.calendarEnabled,
+      }
+    },
+    changed: (resources, extra) => broadcastPlanningChanged(resources, extra),
+    creator: { ownerId: '', botId: '' },
+  }
+
+  /**
+   * Bot 到期提醒：命中窗口后把它自己创建的清单/日程以隐藏系统消息塞回原会话，
+   * 用户看到的是 Bot 正常说出的一句提醒，历史里不会出现凭空多出的用户消息。
+   */
+  function reminderText(reminder: { targetType: 'todo' | 'calendar_event', title: string, deadline: number, allDay: boolean }): string {
+    const at = new Date(reminder.deadline)
+    const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
+    const day = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`
+    const today = new Date()
+    const sameDay = day === `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+    const when = sameDay ? time : `${day} ${time}`
+    if (reminder.targetType === 'todo') return `${HIDDEN_TURN_MARK}（系统提醒）你之前记下的清单「${reminder.title}」将在 ${when} 到期。用一两句话提醒用户；不必展开计划。`
+    return `${HIDDEN_TURN_MARK}（系统提醒）日程「${reminder.title}」${reminder.allDay ? `在今天（${day}）是全天日程` : `将在 ${when} 开始`}。用一两句话提醒用户。`
+  }
+
+  let reminderTicking = false
+  async function tickPlanningReminders(): Promise<void> {
+    if (reminderTicking) return
+    reminderTicking = true
+    try {
+      for (const ownerId of listBotPlanningOwners()) {
+        for (const due of listDueBotPlanningReminders(ownerId)) {
+          let bot: BotRecord
+          try {
+            bot = store.get(ownerId, due.botId)
+          } catch {
+            continue
+          }
+          const claimed = claimBotPlanningReminder(due)
+          if (!claimed) continue
+          await deliver(ownerId, bot.id, reminderText(claimed), 'user')
+        }
+      }
+    } catch (error) {
+      console.warn('[Proma Bot] 到期提醒失败', error)
+    } finally {
+      reminderTicking = false
+    }
+  }
 
   function recoverOnce(ownerId: string): void {
     if (recovered.has(ownerId)) return
@@ -223,6 +286,7 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
         taskTools: runtime.mainTools(ownerId, botId, turn),
         activeTasks: () => runtime.activeTasks(ownerId, botId),
         web: promaWebCapabilities,
+        planning: { ...botPlanningHost, creator: { ownerId, botId } },
       })
       const key = `${ownerId}:${botId}`
       const live = turn.start(session, text, () => store.get(ownerId, botId), publish)
@@ -312,6 +376,7 @@ export function createMainBotService(store: BotStore, options: MainBotServiceOpt
     },
     stop(): void {
       runtime.stop()
+      clearInterval(reminderTimer)
     },
   }
 }

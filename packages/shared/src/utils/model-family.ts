@@ -45,3 +45,12 @@ export function isGpt62ReasoningModel(modelId: string | undefined): boolean {
   const normalized = normalizeModelId(modelId)
   return normalized !== undefined && GPT_62_REASONING_PATTERN.test(normalized)
 }
+
+/**
+ * GPT-6.3 Astra：与商业版一致只认精确 ID，`-1` 对应 Proma 官方渠道的版本化 ID；
+ * 不接受其他后缀，避免把尚未验证的 SKU 当成同一档位集合。
+ */
+export function isGpt63AstraModel(modelId: string | undefined): boolean {
+  const normalized = normalizeModelId(modelId)
+  return normalized === 'gpt-6.3-astra' || normalized === 'gpt-6.3-astra-1'
+}

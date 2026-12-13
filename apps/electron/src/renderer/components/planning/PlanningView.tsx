@@ -263,7 +263,7 @@ function TodoWorkspace(): React.ReactElement {
   React.useEffect(() => {
     // 用户已在“全部任务”中点击时，保持列表上下文；仅在当前视图看不到目标时才切换定位。
     if (!selected || view === 'all') return
-    setView(selected.status === 'completed' ? 'completed' : selected.groupId ? `group:${selected.groupId}` : 'all')
+    setView(selected.status === 'open' ? (selected.groupId ? `group:${selected.groupId}` : 'all') : 'completed')
   }, [selected, view])
   React.useEffect(() => {
     if (!selected) {
@@ -524,7 +524,7 @@ function TodoWorkspace(): React.ReactElement {
   const viewRef = React.useRef(view)
   viewRef.current = view
   const completeTodo = React.useCallback(async (todo: Todo): Promise<void> => {
-    const updated = await updateTodo(todo.id, { status: todo.status === 'completed' ? 'open' : 'completed', expectedUpdatedAt: todo.updatedAt })
+    const updated = await updateTodo(todo.id, { status: todo.status === 'open' ? 'completed' : 'open', expectedUpdatedAt: todo.updatedAt })
     if (!updated) return
     if (updated.status === 'completed') {
       toast.success('已完成', {
@@ -847,11 +847,11 @@ const TodoListItem = React.memo(function TodoListItem({
       onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(todo) } }}
       className={cn('group flex min-h-[56px] w-full items-center gap-3 border-b border-border/60 px-4 py-1.5 text-left transition-colors focus:outline-none', selected ? 'bg-primary/8' : 'hover:bg-muted/45 focus-visible:bg-muted/45')}
     >
-      <button type="button" aria-label={`${todo.status === 'completed' ? '恢复' : '完成'} ${todo.title}`} onClick={(event) => { event.stopPropagation(); onToggle(todo) }} className="group/complete -ml-2 mt-0.5 flex size-10 shrink-0 self-start items-start justify-center pt-0.5 focus-visible:outline-none">
-        <span className={cn('flex size-5 items-center justify-center rounded-sm border transition-colors', todo.status === 'completed' ? 'border-primary bg-primary text-primary-foreground' : 'border-border text-transparent group-hover/complete:border-primary group-hover/complete:bg-primary group-hover/complete:text-primary-foreground group-focus-visible/complete:border-primary group-focus-visible/complete:bg-primary group-focus-visible/complete:text-primary-foreground')}><Check size={12} /></span>
+      <button type="button" aria-label={`${todo.status === 'open' ? '完成' : '恢复'} ${todo.title}`} onClick={(event) => { event.stopPropagation(); onToggle(todo) }} className="group/complete -ml-2 mt-0.5 flex size-10 shrink-0 self-start items-start justify-center pt-0.5 focus-visible:outline-none">
+        <span className={cn('flex size-5 items-center justify-center rounded-sm border transition-colors', todo.status !== 'open' ? 'border-primary bg-primary text-primary-foreground' : 'border-border text-transparent group-hover/complete:border-primary group-hover/complete:bg-primary group-hover/complete:text-primary-foreground group-focus-visible/complete:border-primary group-focus-visible/complete:bg-primary group-focus-visible/complete:text-primary-foreground')}><Check size={12} /></span>
       </button>
       <span className="min-w-0 flex-1">
-        <span title={todo.title} className={cn('block min-w-0 truncate text-sm font-medium', todo.status === 'completed' && 'text-muted-foreground line-through')}>{todo.title}</span>
+        <span title={todo.title} className={cn('block min-w-0 truncate text-sm font-medium', todo.status !== 'open' && 'text-muted-foreground line-through')}>{todo.title}</span>
         <span className="mt-1.5 flex flex-wrap items-center gap-1">
           <span onClick={(event) => event.stopPropagation()}>
             <TodoDatePicker value={todo.dueAt} onChange={(dueAt) => onUpdateDueAt(todo, dueAt)} label={`设置 ${todo.title} 的计划日期`} className={cn('h-6 max-w-40 rounded-md px-1.5 text-[11px] font-medium', dueTone)} />

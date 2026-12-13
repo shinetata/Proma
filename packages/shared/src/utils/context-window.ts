@@ -25,6 +25,8 @@ export const CODEX_GPT_56_CONTEXT_WINDOW = 372_000
 export const CODEX_GPT_6_CONTEXT_WINDOW = 372_000
 /** GPT-6.2 Sol 的 Codex 默认窗口（500K）；Astra 沿用 Proma 显式覆盖的 372K。 */
 export const CODEX_GPT_62_SOL_CONTEXT_WINDOW = 500_000
+/** GPT-6.3 Astra 的窗口与商业版对齐为 272K，不沿用 6.2 Astra 的 372K 覆盖值。 */
+export const CODEX_GPT_63_ASTRA_CONTEXT_WINDOW = 272_000
 
 /**
  * 为 ChatGPT Codex 中的 GPT-5.x / GPT-6 模型返回统一上下文窗口。
@@ -44,6 +46,7 @@ export function inferCodexAlignedGPT5ContextWindow(modelId: string | undefined):
     // Sol 跟 Codex 默认 500K；Astra 继续用 Proma 显式的 372K 覆盖。
     case 'gpt-6.2-sol': return CODEX_GPT_62_SOL_CONTEXT_WINDOW
     case 'gpt-6.2-astra': return CODEX_GPT_6_CONTEXT_WINDOW
+    case 'gpt-6.3-astra': return CODEX_GPT_63_ASTRA_CONTEXT_WINDOW
     case 'gpt-5.4-mini': return CODEX_GPT_54_MINI_CONTEXT_WINDOW
     case 'gpt-5.4':
     case 'gpt-5.5': return CODEX_GPT_54_55_CONTEXT_WINDOW

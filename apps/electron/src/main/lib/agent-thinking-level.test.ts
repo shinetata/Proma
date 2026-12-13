@@ -63,6 +63,20 @@ describe('Pi thinking level resolver', () => {
     expect(resolve('max')).toBe('max')
   })
 
+  test('Given GPT-6.3 Astra When 未设置档位 Then 默认 low、off 归 low、max 保持', () => {
+    for (const provider of ['openai', 'openai-responses', 'custom'] as const) {
+      const resolve = (level?: 'off' | 'max') => resolvePiThinkingLevel(
+        { agentThinking: { type: 'adaptive' } },
+        level ? { reasoningLevel: level } : undefined,
+        provider,
+        'gpt-6.3-astra',
+      )
+      expect(resolve()).toBe('low')
+      expect(resolve('off')).toBe('low')
+      expect(resolve('max')).toBe('max')
+    }
+  })
+
   test('Given GLM-5.3 and a disabled legacy setting When resolving Then keeps lightweight reasoning enabled', () => {
     expect(resolvePiThinkingLevel(
       { agentThinking: { type: 'disabled' }, agentEffort: 'high' },

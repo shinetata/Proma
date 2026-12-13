@@ -39,6 +39,7 @@ import GPT61SolLogo from '@/assets/models/gpt-6.1-sol.png'
 import GPT61TerraLogo from '@/assets/models/gpt-6.1-terra.png'
 import GPT62SolLogo from '@/assets/models/gpt-6.2-sol.png'
 import GPT62AstraLogo from '@/assets/models/gpt-6.2-astra.png'
+import GPT63AstraLogo from '@/assets/models/gpt-6.3-astra.png'
 
 // DeepSeek
 import DeepSeekLogo from '@/assets/models/deepseek.png'
@@ -147,6 +148,7 @@ const MODEL_LOGO_MAP: Record<string, string> = {
   o1: GPTo1Logo,
   o3: GPTo1Logo,
   o4: GPTo1Logo,
+  '^gpt-6\\.3-astra(?:-1)?(?:\\[1m\\])?$': GPT63AstraLogo,
   '^gpt-6\\.2-sol(?:-\\d+)?(?:\\[1m\\])?$': GPT62SolLogo,
   '^gpt-6\\.2-astra(?:-\\d+)?(?:\\[1m\\])?$': GPT62AstraLogo,
   '^gpt-6\\.1-terra(?:-\\d+)?(?:\\[1m\\])?$': GPT61TerraLogo,

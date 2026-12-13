@@ -1,5 +1,5 @@
 import { getMemtensorMiniMaxM4CompletionsBaseUrl, isMiniMaxM4Model } from '../utils/minimax-model-capabilities'
-import { isGpt62ReasoningModel, isGpt6AstraFamily, isGpt6LunaFamily, isGpt6SolFamily } from '../utils/model-family'
+import { isGpt62ReasoningModel, isGpt63AstraModel, isGpt6AstraFamily, isGpt6LunaFamily, isGpt6SolFamily } from '../utils/model-family'
 import { getQwenModelLeafId } from '../utils/qwen-model-capabilities'
 import type { ProviderType } from './channel'
 import type { AgentThinkingLevel } from './agent'
@@ -599,7 +599,8 @@ export function resolveReasoningProfile(input: ResolveReasoningProfileInput): Re
   if (modelId === 'gpt-6.1-terra' || modelId === 'gpt-6.1-terra-1') {
     return OPENAI_TERRA_PROFILE.encodings[input.transport] ? OPENAI_TERRA_PROFILE : undefined
   }
-  if (isGpt6AstraFamily(modelId)) {
+  // GPT-6.3 Astra 与商业版一致复用 Astra 档位：low～max 五档、默认 low，off/minimal 归 low。
+  if (isGpt6AstraFamily(modelId) || isGpt63AstraModel(modelId)) {
     return OPENAI_ASTRA_PROFILE.encodings[input.transport] ? OPENAI_ASTRA_PROFILE : undefined
   }
   if (isGpt6SolFamily(modelId) || isGpt6LunaFamily(modelId)) {

@@ -1,6 +1,7 @@
 /** 本地任务与日程（Planning）类型。Todo 与日程分别持久化，Automation 保持独立。 */
 
-export type TodoStatus = 'open' | 'completed'
+/** `abandoned` 由商业版的 Bot 任务写入（用户或 Bot 主动放弃），本构建需能读懂同一份库。 */
+export type TodoStatus = 'open' | 'completed' | 'abandoned'
 export type TodoPriority = 'low' | 'medium' | 'high'
 /** Todo 与日程分组独立存储；同名分组允许分别存在。 */
 export type PlanningGroupScope = 'todo' | 'calendar'

@@ -435,13 +435,29 @@ function applyPiModelCapabilityOverrides(model: PiCatalogModel | undefined): PiC
 }
 
 /** Pi catalog 尚未收录的 Codex 模型；注册前先补齐完整条目。 */
-const CODEX_GPT_62_MODELS = [
+const CODEX_FIXED_EFFORT_MODELS = [
   { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' },
   { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra' },
+  /** Pi 1.7 catalog 停在 6.2，6.3 Astra 与商业版一致按固定规格注册。 */
+  { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra' },
 ] as const
 
+/**
+ * GPT-6.2+ 在 Codex 上的 developer 消息、语法工具与对话中间调档能力。
+ *
+ * Pi 1.7 catalog 只有 6.2 条目；6.3 Astra 由 fallback 补齐时若不带这份 compat，
+ * 会丢掉工具与中途调档行为（商业版同样显式携带）。
+ */
+const CODEX_GPT_63_COMPAT = {
+  supportsOpenAIGrammarTools: true,
+  supportsAdditionalTools: true,
+  supportsToolSearch: true,
+  supportsMidConvoSystemMessages: true,
+  supportsMidConvoEffort: true,
+} as const
+
 const CODEX_MODEL_FALLBACKS: readonly PiCatalogModelPatch[] = [
-  ...CODEX_GPT_62_MODELS.map(({ id, name }) => ({
+  ...CODEX_FIXED_EFFORT_MODELS.map(({ id, name }) => ({
     id,
     name,
     api: 'openai-codex-responses' as Api,
@@ -452,6 +468,8 @@ const CODEX_MODEL_FALLBACKS: readonly PiCatalogModelPatch[] = [
     cost: ZERO_MODEL_COST,
     contextWindow: inferContextWindow(id) ?? DEFAULT_CONTEXT_WINDOW,
     maxTokens: CODEX_MAX_TOKENS,
+    // 6.2 条目 Pi catalog 自带宽窗口与 compat，只有 6.3 需要兜底补齐。
+    ...id === 'gpt-6.3-astra' ? { compat: { ...CODEX_GPT_63_COMPAT } } : {},
   })),
   {
     id: 'gpt-6.1-terra',
@@ -468,7 +486,7 @@ const CODEX_MODEL_FALLBACKS: readonly PiCatalogModelPatch[] = [
 ]
 
 const CODEX_MODEL_PATCHES: PiCatalogModelPatch[] = [
-  ...CODEX_GPT_62_MODELS.map(({ id, name }) => ({
+  ...CODEX_FIXED_EFFORT_MODELS.map(({ id, name }) => ({
     id,
     name,
     thinkingLevelMap: compilePiReasoningCapabilities('openai-responses', id)?.thinkingLevelMap,
