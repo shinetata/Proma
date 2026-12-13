@@ -26,6 +26,8 @@ import type {
   BotUnreadMap,
 } from '../../../types/proma-bot'
 import { formatBytes, hasOlder, mergeSnapshot, previewOf, prependOlder } from '../../lib/bot-history'
+import { nextActiveAfterRemoval, withoutBot } from '../../lib/bot-list'
+import { BotListMenu } from './BotListMenu'
 import { BotAvatar } from './bot-avatar'
 import { BotProfileDialog } from './BotProfileDialog'
 import { BotComposer } from './BotComposer'
@@ -269,6 +271,19 @@ export function BotWindowApp(): React.ReactElement {
     )
   }, [bots, order])
 
+  // 删除成功：从列表与排序里去掉，选中项挪到相邻的 Bot，没有了就回到空状态。
+  const handleRemoved = useCallback((botId: string) => {
+    const shown = ordered.map((item) => item.bot.id)
+    const next = withoutBot(bots, order, botId)
+    setBots(next.bots)
+    setOrder(next.order)
+    setActiveId((current) => nextActiveAfterRemoval(shown, current, botId))
+    setDetailsOpen(false)
+    setEditing(false)
+    setActivity(null)
+    refreshUnread()
+  }, [bots, order, ordered, refreshUnread])
+
   const keyword = (search ?? '').trim().toLowerCase()
   const visible = ordered.filter((snapshot) => !keyword || snapshot.bot.name.toLowerCase().includes(keyword))
 
@@ -397,8 +412,14 @@ export function BotWindowApp(): React.ReactElement {
           const isActive = snapshot.bot.id === activeId
           const isRunning = runningIds.includes(snapshot.bot.id)
           return (
-            <button
+            <BotListMenu
               key={snapshot.bot.id}
+              bot={snapshot.bot}
+              runningIds={runningIds}
+              onUpdated={applySnapshot}
+              onRemoved={handleRemoved}
+            >
+            <button
               type="button"
               title={snapshot.bot.name}
               draggable
@@ -449,6 +470,7 @@ export function BotWindowApp(): React.ReactElement {
                 </span>
               )}
             </button>
+            </BotListMenu>
           )
         })}
 

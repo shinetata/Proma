@@ -33,8 +33,13 @@ export function getBotDataRoot(): string {
   return join(getConfigDir(), 'bots')
 }
 
+/** 指定配置目录下的账号数据根；测试用它把数据放进临时目录，不碰真实配置。 */
+export function botAccountRootIn(configDir: string, ownerId: string): string {
+  const accountKey = createHash('sha256').update(assertBotOwner(ownerId)).digest('hex')
+  return join(configDir, 'users', accountKey)
+}
+
 /** 账号数据根：保留按账号分层的目录结构，本地账号也要能平滑迁到多账号。 */
 export function getBotAccountRoot(ownerId: string): string {
-  const accountKey = createHash('sha256').update(assertBotOwner(ownerId)).digest('hex')
-  return join(getConfigDir(), 'users', accountKey)
+  return botAccountRootIn(getConfigDir(), ownerId)
 }

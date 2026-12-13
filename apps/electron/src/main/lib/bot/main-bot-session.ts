@@ -77,6 +77,8 @@ export interface OpenBotSessionDeps {
   agentDir: string
   readProfile: () => BotRecord
   saveProfile: (profile: { description: string; instructions: string }) => void
+  /** 每轮继续前确认会话仍有效（例如 Bot 已在排队删除）；返回 false 时不再开始新一轮。 */
+  assertActive?: () => void
   taskTools?: ToolDefinition[]
   activeTasks?: () => string
   web?: WebCapabilities
@@ -130,6 +132,8 @@ export async function openBotSession(deps: OpenBotSessionDeps): Promise<BotPiSes
     description: '更新这个 Bot 的职责（一句话）与工作指令（怎么做）。',
     parameters: profileSchema,
     async execute(_id, params) {
+      // 删除排队期间不再写档案：轮次结束后才检查忙闲，这里先挡住删后写回。
+      deps.assertActive?.()
       deps.saveProfile(parseProfile(params))
       return TOOL_RESULT('Bot 档案已保存。')
     },
