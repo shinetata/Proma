@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'bun:test'
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildChatItems } from '@proma/bot-core'
-import { CURRENT_SESSION_VERSION, SessionManager } from '@earendil-works/pi-coding-agent'
 import type { BotChatRow, BotHistoryPage } from '../../../types/proma-bot'
 import { BOT_CHAT_STEP, BOT_CHAT_TAIL, chatRange, createChatHistory, type HistoryMessage } from './chat-history'
+
+const PI_SESSION_VERSION = 3
 
 const USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
 
@@ -23,7 +24,7 @@ class SessionFile {
     mkdirSync(sessionDir, { recursive: true })
     mkdirSync(workDir, { recursive: true })
     this.path = join(sessionDir, '2026-12-13T00-00-00-000Z_s1.jsonl')
-    writeFileSync(this.path, `${JSON.stringify({ type: 'session', version: CURRENT_SESSION_VERSION, id: 's1', timestamp: '2026-12-13T00:00:00.000Z', cwd: workDir })}\n`)
+    writeFileSync(this.path, `${JSON.stringify({ type: 'session', version: PI_SESSION_VERSION, id: 's1', timestamp: '2026-12-13T00:00:00.000Z', cwd: workDir })}\n`)
     this.entry({ type: 'model_change', provider: 'p', modelId: 'm' })
   }
 
@@ -64,19 +65,32 @@ class SessionFile {
   }
 }
 
-/** 测试用的整段读取：用真实 SessionManager，与 pi-session 的 readSessionMessages 同口径。 */
+/** 将测试中的 Pi JSONL 消息转成整段历史读取结果。 */
 function canonicalRead(source: { sessionDir: string, workDir: string }): HistoryMessage[] {
-  const context = SessionManager.continueRecent(source.workDir, source.sessionDir).buildSessionContext()
-  return context.messages.flatMap((message): HistoryMessage[] => {
-    if (message.role !== 'user' && message.role !== 'assistant') return []
-    const content: HistoryMessage['content'] = typeof message.content === 'string'
-      ? [{ type: 'text', text: message.content }]
-      : (message.content as Array<{ type: string, text?: string, name?: string, arguments?: unknown }>).flatMap((part): HistoryMessage['content'] => (
-          part.type === 'text' ? [{ type: 'text', text: part.text }]
-            : part.type === 'toolCall' ? [{ type: 'toolCall', name: part.name, arguments: part.arguments }] : []
-        ))
-    return [{ role: message.role, content }]
-  })
+  const sessionFile = readdirSync(source.sessionDir).find((name) => name.endsWith('.jsonl'))
+  if (!sessionFile) return []
+  const rows: HistoryMessage[] = []
+  for (const line of readFileSync(join(source.sessionDir, sessionFile), 'utf-8').split(/\r?\n/)) {
+    if (!line) continue
+    let entry: { type?: unknown, message?: { role?: unknown, content?: unknown } }
+    try {
+      entry = JSON.parse(line) as typeof entry
+    } catch {
+      continue
+    }
+    const message = entry.message
+    if (entry.type !== 'message' || (message?.role !== 'user' && message?.role !== 'assistant')) continue
+    const content: HistoryMessage['content'] = []
+    if (typeof message.content === 'string') content.push({ type: 'text', text: message.content })
+    else if (Array.isArray(message.content)) {
+      for (const part of message.content as Array<{ type: string, text?: string, name?: string, arguments?: unknown }>) {
+        if (part.type === 'text') content.push({ type: 'text', text: part.text })
+        else if (part.type === 'toolCall') content.push({ type: 'toolCall', name: part.name, arguments: part.arguments })
+      }
+    }
+    rows.push({ role: message.role, content })
+  }
+  return rows
 }
 
 interface Fixture {
@@ -93,7 +107,7 @@ function fixture(): Fixture {
   const file = new SessionFile(join(root, 'sessions'), join(root, 'work'))
   const state = { canonicalCalls: 0 }
   const history = createChatHistory({
-    sessionVersion: CURRENT_SESSION_VERSION,
+    sessionVersion: PI_SESSION_VERSION,
     readMessages: async (source) => {
       state.canonicalCalls += 1
       return canonicalRead(source)
@@ -324,7 +338,7 @@ describe('Bot 对话分页：索引增量与失效', () => {
       writeFileSync(join(f.file.sessionDir, 'other.jsonl'), '')
       await f.latest()
       expect(f.canonicalCalls).toBe(1)
-      const empty = createChatHistory({ sessionVersion: CURRENT_SESSION_VERSION, readMessages: async () => [] })
+      const empty = createChatHistory({ sessionVersion: PI_SESSION_VERSION, readMessages: async () => [] })
       const page = await empty.read({ sessionDir: join(f.file.sessionDir, 'missing'), workDir: f.file.workDir }, { kind: 'latest' })
       expect(page).toMatchObject({ start: 0, end: 0, total: 0, items: [] })
     } finally {

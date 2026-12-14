@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -206,12 +207,20 @@ describe('Bot 缩略图：真实压缩器', () => {
     try {
       const path = join(root, 'tiny.png')
       writeFileSync(path, tinyPng())
-      const cache = createThumbnailCache()
-      const thumbnail = await cache.get(path, 'image/png')
-      // 开发与打包环境的 Photon 解码器都可用；这里返回 null 就说明压缩链路坏了，必须让测试失败。
-      expect(thumbnail).not.toBeNull()
-      expect(['image/png', 'image/jpeg', 'image/webp']).toContain(thumbnail!.mimeType)
-      expect(Buffer.from(thumbnail!.base64, 'base64').length).toBeGreaterThan(0)
+      const script = `
+        import { createThumbnailCache } from ${JSON.stringify(new URL('./image-thumbnail.ts', import.meta.url).href)}
+        const thumbnail = await createThumbnailCache().get(${JSON.stringify(path)}, 'image/png')
+        if (!thumbnail) throw new Error('Pi resizeImage did not produce a thumbnail')
+        console.log(JSON.stringify({ mimeType: thumbnail.mimeType, byteLength: Buffer.from(thumbnail.base64, 'base64').length }))
+      `
+      const result = spawnSync(process.execPath, ['-e', script], {
+        cwd: join(import.meta.dir, '../../../../../../'),
+        encoding: 'utf8',
+      })
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
+      const thumbnail = JSON.parse(result.stdout.trim()) as { mimeType: string, byteLength: number }
+      expect(['image/png', 'image/jpeg', 'image/webp']).toContain(thumbnail.mimeType)
+      expect(thumbnail.byteLength).toBeGreaterThan(0)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
