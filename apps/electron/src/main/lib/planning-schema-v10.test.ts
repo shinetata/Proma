@@ -11,11 +11,12 @@ const electronBinary = createRequire(import.meta.url)('electron') as string
 
 /**
  * 共享 planning.db 的迁移回归：
- * 商业版会把库升到 v10（色板归一化）与 v11（todos 增加 abandoned、新增 Bot 创建来源表）。
+ * 商业版会把库升到 v10（色板归一化）、v11（todos 增加 abandoned、新增 Bot 创建来源表）
+ * 与 v12（Bot 创建来源与到期提醒拆表）。
  * 这里用独立 Electron Node 进程复现「库停在 v9 且 todos 还是 v10 形态」的真实状态，
- * 覆盖 9 → 11 迁移、v11 直接打开、以及更高版本仍被拒绝三条路径。
+ * 覆盖 9 → 12 迁移、v12 直接打开、以及更高版本仍被拒绝三条路径。
  */
-test('Given 共享 planning.db 处于 v9/v10 形态 When Dev 打开 Then 迁移到 v11 且更高版本仍被拒绝', async () => {
+test('Given 共享 planning.db 处于 v9/v10 形态 When Dev 打开 Then 迁移到 v12 且更高版本仍被拒绝', async () => {
   const home = mkdtempSync(join(tmpdir(), 'proma-planning-v10-'))
   const sourcePath = join(home, 'verify-planning-v10.ts')
   const outputPath = join(home, 'verify-planning-v10.mjs')
@@ -44,8 +45,10 @@ test('Given 共享 planning.db 处于 v9/v10 形态 When Dev 打开 Then 迁移�
       db.exec('PRAGMA foreign_keys = OFF')
       db.exec('BEGIN IMMEDIATE')
       db.prepare('UPDATE calendar_groups SET color = ? WHERE id = ?').run('#7C3AED', legacyCalendar.id)
-      // 还原成商业版 v10 形态的 todos：status 只接受 open/completed，且没有 v11 的索引重建。
+      // 还原成商业版 v10 形态：去掉 v11/v12 才有的 Bot 表，todos 的 status 只接受 open/completed，且没有 v11 的索引重建。
       db.exec(\`
+        DROP TABLE IF EXISTS planning_bot_reminders;
+        DROP TABLE IF EXISTS planning_bot_creators;
         CREATE TABLE todos_v10 (
           id TEXT PRIMARY KEY, title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 500), notes TEXT,
           status TEXT NOT NULL CHECK(status IN ('open', 'completed')), priority TEXT NOT NULL CHECK(priority IN ('low', 'medium', 'high')),
@@ -66,7 +69,7 @@ test('Given 共享 planning.db 处于 v9/v10 形态 When Dev 打开 Then 迁移�
       assert.equal(db.prepare('SELECT count(*) AS n FROM todo_tags').get().n, 1)
       db.close()
     } else {
-      // 第一次打开执行 9 → 11；第二次打开验证「库已是 v11」的真实场景不再抛错、也不重建表。
+      // 第一次打开执行 9 → 12；第二次打开验证「库已是 v12」的真实场景不再抛错、也不重建表。
       const todoGroups = manager.listPlanningGroups('todo')
       const calendarGroups = manager.listPlanningGroups('calendar')
       assert.equal(todoGroups.find((group) => group.name === '旧蓝分组').color, '#8dc5ef')
@@ -81,9 +84,12 @@ test('Given 共享 planning.db 处于 v9/v10 形态 When Dev 打开 Then 迁移�
       assert.equal(manager.listCalendarEvents()[0].todoId, todo.id)
 
       const db = new DatabaseSync(databasePath)
-      assert.equal(db.prepare('PRAGMA user_version').get().user_version, 11)
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version, 12)
       assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1)
-      assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='planning_bot_creators'").get(), 'v11 必须建出 Bot 创建来源表')
+      assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='planning_bot_creators'").get(), 'v12 必须保留 Bot 创建来源表')
+      assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='planning_bot_reminders'").get(), 'v12 必须建出 Bot 到期提醒表')
+      const creatorColumns = db.prepare("PRAGMA table_info(planning_bot_creators)").all().map((column) => column.name)
+      assert.ok(!creatorColumns.includes('lead_ms'), 'v12 的 planning_bot_creators 只记录创建来源，不再带 lead_ms')
       // v11 放开 abandoned，商业版 Bot 放弃的清单项才能存进同一份库。
       db.prepare("INSERT INTO todos (id,title,notes,status,priority,created_at,updated_at) VALUES ('abandoned-probe','已放弃样本',NULL,'abandoned','medium',1,1)").run()
       db.prepare("DELETE FROM todos WHERE id='abandoned-probe'").run()
@@ -117,14 +123,14 @@ test('Given 共享 planning.db 处于 v9/v10 形态 When Dev 打开 Then 迁移�
     await runPhase('verify')
     await runPhase('verify')
 
-    // 边界：更高版本的库仍必须被拒绝，避免误把未知 schema 当成可用。
+    // 边界：更高版本（v13）的库仍必须被拒绝，避免误把未知 schema 当成可用。
     const guardPath = join(home, 'verify-planning-future.ts')
     writeFileSync(guardPath, `
       import assert from 'node:assert/strict'
       import { join } from 'node:path'
       import { DatabaseSync } from 'node:sqlite'
       const db = new DatabaseSync(join(process.env.HOME, '.proma-dev', 'planning.db'))
-      db.exec('PRAGMA user_version = 12')
+      db.exec('PRAGMA user_version = 13')
       db.close()
     `)
     const guardBuild = await Bun.build({

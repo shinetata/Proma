@@ -147,9 +147,10 @@ function withPlanningTransaction<T>(work: () => T): T {
  * 与商业版共用 planning.db 时的 schema 版本。
  *
  * v11 由商业版引入（todos 增加 abandoned 状态、Bot 创建来源表）；
+ * v12 起 Bot 创建来源与到期提醒拆成两张表（planning_bot_creators / planning_bot_reminders）。
  * 本构建必须能读懂并继续写入同一份库，否则会在启动时就以版本过高拒绝打开。
  */
-const PLANNING_SCHEMA_VERSION = 11
+const PLANNING_SCHEMA_VERSION = 12
 
 /** EventKit 的内部 locator、marker 与 lastModifiedDate 不属于用户可编辑内容，不能参与双向基线。 */
 export function planningNativeCalendarHash(item: Pick<PlanningNativeExternalItem, 'title' | 'notes' | 'startAt' | 'endAt' | 'allDay'>): string {
@@ -167,7 +168,8 @@ function migrateDatabase(db: SqliteDatabase): void {
 
   // v11 要重建 todos 表；外键在 DROP TABLE 时会把 todo_tags 级联删掉、
   // 把 calendar_events.todo_id 置空，因此迁移期间必须先关外键，结束后再打开。
-  const needsForeignKeyOff = version < PLANNING_SCHEMA_VERSION
+  // v12 的拆表不重建外键依赖的表，与商业版一致仅在 version < 11 时关闭。
+  const needsForeignKeyOff = version < 11
   if (needsForeignKeyOff) db.exec('PRAGMA foreign_keys = OFF')
 
   db.exec('BEGIN IMMEDIATE')
@@ -429,6 +431,24 @@ function migrateDatabase(db: SqliteDatabase): void {
       `)
       if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('任务/日程迁移关联校验失败')
       version = 11
+    }
+    if (version < 12) {
+      // v12 与商业版 0.25.x 对齐：planning_bot_creators 只记录 Bot 创建来源，
+      // 到期提醒（owner/bot、提前量 lead_ms、已通知的截止时间 notified_for）迁到 planning_bot_reminders。
+      db.exec(`
+        ALTER TABLE planning_bot_creators RENAME TO planning_bot_reminders;
+        CREATE TABLE planning_bot_creators (
+          todo_id TEXT UNIQUE REFERENCES todos(id) ON DELETE CASCADE,
+          event_id TEXT UNIQUE REFERENCES calendar_events(id) ON DELETE CASCADE,
+          owner_id TEXT NOT NULL, bot_id TEXT NOT NULL,
+          CHECK ((todo_id IS NULL) <> (event_id IS NULL))
+        );
+        INSERT INTO planning_bot_creators (todo_id,event_id,owner_id,bot_id)
+          SELECT todo_id,event_id,owner_id,bot_id FROM planning_bot_reminders;
+        CREATE INDEX planning_bot_creator_idx ON planning_bot_creators(owner_id,bot_id);
+        PRAGMA user_version = 12;
+      `)
+      version = 12
     }
     db.exec('COMMIT')
   } catch (error) {
@@ -1279,7 +1299,8 @@ export function updateTodo(input: UpdateTodoInput): Todo | undefined {
     if ((result.changes ?? 0) === 0) throw new Error(PLANNING_CONFLICT_ERROR)
     if (input.tagIds !== undefined) replaceTags('todo', old.id, input.tagIds)
     if (input.dueAt !== undefined && old.dueAt !== updated.dueAt) syncTodoDueAtReminder(old.id, updated.dueAt, updated.updatedAt)
-    if (input.dueAt !== undefined && old.dueAt !== updated.dueAt) refreshBotReminderLead('todo', old.id)
+    // 截止时间变了，Bot 的提前提醒窗口要跟着重算。
+    if (input.dueAt !== undefined && old.dueAt !== updated.dueAt) updateBotReminderLead({ targetType: 'todo', targetId: old.id })
     if (status === 'completed' && old.status !== 'completed') setTodoRemindersCompleted(old.id, updated.updatedAt)
     enqueuePlanningSync('todo', old.id, 'upsert', updated.updatedAt)
   })
@@ -1355,7 +1376,7 @@ export function updateCalendarEvent(input: UpdateCalendarEventInput): CalendarEv
     if ((result.changes ?? 0) === 0) throw new Error(PLANNING_CONFLICT_ERROR)
     if (input.tagIds !== undefined) replaceTags('calendar_event', old.id, input.tagIds)
     // 开始时间变了，Bot 的提前提醒窗口要跟着重算。
-    if (input.startAt !== undefined && old.startAt !== updated.startAt) refreshBotReminderLead('calendar_event', old.id)
+    if (input.startAt !== undefined && old.startAt !== updated.startAt) updateBotReminderLead({ targetType: 'calendar_event', targetId: old.id })
     enqueuePlanningSync('calendar_event', old.id, 'upsert', updated.updatedAt)
   })
   return getCalendarEvent(old.id)
@@ -1376,7 +1397,7 @@ function createPlanningReminderWithOrigin(input: CreatePlanningReminderRequest, 
   assertTimestamp(input.triggerAt, 'triggerAt'); if (input.targetType === 'todo' ? !getTodo(input.targetId) : !getCalendarEvent(input.targetId)) throw new Error('提醒目标不存在')
   const now = Date.now(); const reminder: PlanningReminder = { id: randomUUID(), targetType: input.targetType, targetId: input.targetId, triggerAt: input.triggerAt, status: 'pending', origin, createdAt: now, updatedAt: now }
   getDatabase().prepare(`INSERT INTO planning_reminders (id,target_type,target_id,trigger_at,status,origin,created_at,updated_at) VALUES (:id,:targetType,:targetId,:triggerAt,:status,:origin,:createdAt,:updatedAt)`).run({ id: reminder.id, targetType: reminder.targetType, targetId: reminder.targetId, triggerAt: reminder.triggerAt, status: reminder.status, origin: reminder.origin, createdAt: reminder.createdAt, updatedAt: reminder.updatedAt })
-  if (origin === 'manual') refreshBotReminderLead(reminder.targetType, reminder.targetId)
+  if (origin === 'manual') updateBotReminderLead(reminder)
   return reminder
 }
 
@@ -1384,23 +1405,36 @@ function createPlanningReminderWithOrigin(input: CreatePlanningReminderRequest, 
 export function createPlanningReminder(input: CreatePlanningReminderRequest): PlanningReminder {
   return createPlanningReminderWithOrigin(input, 'manual')
 }
-export function deletePlanningReminder(id: string): boolean { const result = getDatabase().prepare('DELETE FROM planning_reminders WHERE id=:id').run({ id }) as { changes?: number }; return (result.changes ?? 0) > 0 }
+export function deletePlanningReminder(id: string): boolean {
+  const reminder = getReminder(id)
+  if (!reminder) return false
+  const result = getDatabase().prepare('DELETE FROM planning_reminders WHERE id=:id').run({ id }) as { changes?: number }
+  if ((result.changes ?? 0) === 0) return false
+  updateBotReminderLead(reminder, (reminder.snoozedUntil ?? reminder.triggerAt) <= Date.now())
+  return true
+}
 export function updatePlanningReminder(id: string, triggerAt: number): PlanningReminder | undefined {
   assertTimestamp(triggerAt, 'triggerAt')
   const now = Date.now()
   const result = getDatabase().prepare(`UPDATE planning_reminders SET trigger_at=:triggerAt,snoozed_until=NULL,last_notified_at=NULL,origin='manual',updated_at=:now WHERE id=:id AND status='pending'`).run({ id, triggerAt, now }) as { changes?: number }
-  return (result.changes ?? 0) > 0 ? getReminder(id) : undefined
+  const reminder = (result.changes ?? 0) > 0 ? getReminder(id) : undefined
+  if (reminder) updateBotReminderLead(reminder)
+  return reminder
 }
 export function acknowledgePlanningReminder(id: string): PlanningReminder | undefined {
   const now = Date.now()
   const result = getDatabase().prepare(`UPDATE planning_reminders SET status='acknowledged',acknowledged_at=:now,updated_at=:now WHERE id=:id AND status='pending'`).run({ id, now }) as { changes?: number }
-  return (result.changes ?? 0) > 0 ? getReminder(id) : undefined
+  const reminder = (result.changes ?? 0) > 0 ? getReminder(id) : undefined
+  if (reminder?.origin === 'manual') updateBotReminderLead(reminder, true)
+  return reminder
 }
 export function snoozePlanningReminder(id: string, minutes: number): PlanningReminder | undefined {
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 10080) throw new Error('推迟分钟数必须在 1 到 10080 之间')
   const now = Date.now()
   const result = getDatabase().prepare(`UPDATE planning_reminders SET snoozed_until=:snoozedUntil,last_notified_at=NULL,origin='manual',updated_at=:now WHERE id=:id AND status='pending'`).run({ id, snoozedUntil: now + minutes * 60_000, now }) as { changes?: number }
-  return (result.changes ?? 0) > 0 ? getReminder(id) : undefined
+  const reminder = (result.changes ?? 0) > 0 ? getReminder(id) : undefined
+  if (reminder) updateBotReminderLead(reminder)
+  return reminder
 }
 function getReminder(id: string): PlanningReminder | undefined { const row = getDatabase().prepare('SELECT * FROM planning_reminders WHERE id=:id').get({ id }) as ReminderRow | undefined; return row ? reminderFromRow(row) : undefined }
 /** 读取提醒以在上层能力开关中核验其归属类型。 */
@@ -1450,22 +1484,36 @@ function saveBotPlanningCreator(targetType: 'todo' | 'calendar_event', targetId:
   if (!creator.ownerId.trim() || !creator.botId.trim()) throw new Error('创建者账号或 Bot 标识缺失')
   getDatabase().prepare('INSERT INTO planning_bot_creators (todo_id,event_id,owner_id,bot_id) VALUES (:todoId,:eventId,:ownerId,:botId)')
     .run({ todoId: targetType === 'todo' ? targetId : null, eventId: targetType === 'calendar_event' ? targetId : null, ownerId: creator.ownerId, botId: creator.botId })
-  refreshBotReminderLead(targetType, targetId)
+  assignBotReminder(targetType, targetId, creator)
+}
+
+/** 记录或更新某个计划的 Bot 提醒负责人；已有记录时保留提前量（已归零的除外）。 */
+function assignBotReminder(targetType: 'todo' | 'calendar_event', targetId: string, actor: BotPlanningCreator): void {
+  const column = targetType === 'todo' ? 'todo_id' : 'event_id'
+  const params = { targetId, ownerId: actor.ownerId, botId: actor.botId }
+  const db = getDatabase()
+  const result = db.prepare(`UPDATE planning_bot_reminders SET owner_id=:ownerId,bot_id=:botId,lead_ms=NULLIF(lead_ms,0)
+    WHERE ${column}=:targetId`).run(params) as { changes?: number }
+  if (result.changes) return
+  db.prepare(`INSERT INTO planning_bot_reminders (${column},owner_id,bot_id) VALUES (:targetId,:ownerId,:botId)`).run(params)
+  updateBotReminderLead({ targetType, targetId })
 }
 
 /**
  * 用「目标时间前最早的手动提醒」反推 Bot 的提前量；
  * 没有更早的提醒就留空，由查询时的默认 10 分钟兜底。
+ * closed=true 表示关掉的手动提醒已到期，此时提前量归零，由 Bot 立即补提醒。
  */
-function refreshBotReminderLead(targetType: 'todo' | 'calendar_event', targetId: string): void {
+function updateBotReminderLead(target: Pick<PlanningReminder, 'targetType' | 'targetId'>, closed = false): void {
+  const { targetType, targetId } = target
   const deadline = targetType === 'todo'
     ? '(SELECT due_at FROM todos WHERE id=:targetId)'
     : '(SELECT start_at FROM calendar_events WHERE id=:targetId)'
-  getDatabase().prepare(`UPDATE planning_bot_creators SET lead_ms=(
-    SELECT ${deadline} - MIN(COALESCE(snoozed_until,trigger_at)) FROM planning_reminders
+  getDatabase().prepare(`UPDATE planning_bot_reminders SET lead_ms=(
+    SELECT COALESCE(${deadline} - MIN(COALESCE(snoozed_until,trigger_at)), :fallback) FROM planning_reminders
     WHERE target_type=:targetType AND target_id=:targetId AND status='pending' AND origin='manual'
       AND COALESCE(snoozed_until,trigger_at) < ${deadline}
-  ) WHERE ${targetType === 'todo' ? 'todo_id' : 'event_id'}=:targetId`).run({ targetType, targetId })
+  ) WHERE ${targetType === 'todo' ? 'todo_id' : 'event_id'}=:targetId`).run({ targetType, targetId, fallback: closed ? 0 : null })
 }
 
 /**
@@ -1479,7 +1527,7 @@ export function listDueBotPlanningReminders(ownerId: string, now = Date.now()): 
            COALESCE(t.id, e.id) AS targetId,
            COALESCE(t.due_at, e.start_at) AS deadline,
            COALESCE(t.due_at, e.start_at) - COALESCE(c.lead_ms, :defaultLead) AS triggerAt
-    FROM planning_bot_creators c
+    FROM planning_bot_reminders c
     LEFT JOIN todos t ON t.id = c.todo_id AND t.status = 'open'
     LEFT JOIN calendar_events e ON e.id = c.event_id
     WHERE c.owner_id = :ownerId AND triggerAt <= :now AND deadline > :now AND c.notified_for IS NOT deadline
@@ -1496,7 +1544,7 @@ export function claimBotPlanningReminder(reminder: DueBotPlanningReminder, now =
     if (!current) return undefined
     const target = current.targetType === 'todo' ? getTodo(current.targetId) : getCalendarEvent(current.targetId)
     if (!target) return undefined
-    getDatabase().prepare(`UPDATE planning_bot_creators SET notified_for=:deadline WHERE ${current.targetType === 'todo' ? 'todo_id' : 'event_id'}=:targetId`)
+    getDatabase().prepare(`UPDATE planning_bot_reminders SET notified_for=:deadline WHERE ${current.targetType === 'todo' ? 'todo_id' : 'event_id'}=:targetId`)
       .run({ deadline: current.deadline, targetId: current.targetId })
     return {
       targetType: current.targetType,
@@ -1507,8 +1555,8 @@ export function claimBotPlanningReminder(reminder: DueBotPlanningReminder, now =
   })
 }
 
-/** 现有 Bot 创建记录的账号列表，供调度器按账号扫描到期提醒。 */
+/** 待提醒的账号列表，供调度器按账号扫描到期提醒。 */
 export function listBotPlanningOwners(): string[] {
-  return (getDatabase().prepare('SELECT DISTINCT owner_id AS ownerId FROM planning_bot_creators').all() as Array<{ ownerId: string }>)
+  return (getDatabase().prepare('SELECT DISTINCT owner_id AS ownerId FROM planning_bot_reminders').all() as Array<{ ownerId: string }>)
     .map((row) => row.ownerId)
 }
