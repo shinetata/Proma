@@ -73,6 +73,7 @@ import {
   SettingsSelect,
   SettingsToggle,
 } from './primitives'
+import { dedupeChannelModels, normalizeModelKey } from './channel-model-utils'
 
 interface ChannelFormProps {
   /** 编辑模式下传入已有渠道，创建模式传 null */
@@ -211,7 +212,9 @@ export function ChannelForm({ channel, onSaved, onCancel }: ChannelFormProps): R
   const [apiKey, setApiKey] = React.useState('')
   const [zhipuTeamSecret, setZhipuTeamSecret] = React.useState<ZhipuTeamSecretForm>(EMPTY_ZHIPU_TEAM_SECRET)
   const [showApiKey, setShowApiKey] = React.useState(false)
-  const [models, setModels] = React.useState<ChannelModel[]>(channel?.models ?? [])
+  const [models, setModels] = React.useState<ChannelModel[]>(() => (
+    dedupeChannelModels(channel?.models ?? [])
+  ))
   const [enabled, setEnabled] = React.useState(channel?.enabled ?? true)
 
   // 新模型输入
@@ -472,31 +475,38 @@ export function ChannelForm({ channel, onSaved, onCancel }: ChannelFormProps): R
     }
   }
 
-  /** 添加模型 */
+  /** 添加模型；同一 ID（忽略大小写）已存在时不再追加重复条目，改为启用并更新显示名 */
   const handleAddModel = (): void => {
-    if (!newModelId.trim()) return
+    const modelId = newModelId.trim()
+    if (!modelId) return
+    const modelName = newModelName.trim()
+    const key = normalizeModelKey(modelId)
 
-    const model: ChannelModel = {
-      id: newModelId.trim(),
-      name: newModelName.trim() || newModelId.trim(),
-      enabled: true,
-      source: 'manual',
-    }
-
-    setModels((prev) => [...prev, model])
+    setModels((prev) => {
+      if (!prev.some((m) => normalizeModelKey(m.id) === key)) {
+        return [...prev, { id: modelId, name: modelName || modelId, enabled: true, source: 'manual' }]
+      }
+      return prev.map((m) => (
+        normalizeModelKey(m.id) === key
+          ? { ...m, name: modelName || m.name || m.id, enabled: true, source: 'manual' }
+          : m
+      ))
+    })
     setNewModelId('')
     setNewModelName('')
   }
 
   /** 删除模型 */
   const handleRemoveModel = (modelId: string): void => {
-    setModels((prev) => prev.filter((m) => m.id !== modelId))
+    const key = normalizeModelKey(modelId)
+    setModels((prev) => prev.filter((m) => normalizeModelKey(m.id) !== key))
   }
 
   /** 切换模型启用状态（点击可用模型 → 启用，点击已启用模型 → 禁用） */
   const handleToggleModel = (modelId: string): void => {
+    const key = normalizeModelKey(modelId)
     setModels((prev) =>
-      prev.map((m) => (m.id === modelId ? { ...m, enabled: !m.enabled } : m))
+      prev.map((m) => (normalizeModelKey(m.id) === key ? { ...m, enabled: !m.enabled } : m))
     )
   }
 
@@ -730,18 +740,25 @@ export function ChannelForm({ channel, onSaved, onCancel }: ChannelFormProps): R
       // 拉取失败时保留现有列表，避免 auto-save 持久化空模型列表
       if (!result.success) return
       const fetchedModels = result.models
-      const fetchedById = new Map(fetchedModels.map((m) => [m.id, m]))
-      setModels((prev) => {
-        const manualKept = prev.filter((m) => m.source === 'manual' && !fetchedById.has(m.id))
+      const fetchedById = new Map(fetchedModels.map((m) => [normalizeModelKey(m.id), m]))
+      setModels((prevModels) => {
+        // 先合并历史重复条目，避免同一 ID 的重复记录互相覆盖启用状态。
+        const prev = dedupeChannelModels(prevModels)
+        const manualKept = prev.filter((m) => m.source === 'manual' && !fetchedById.has(normalizeModelKey(m.id)))
         const merged = fetchedModels.map((m) => {
-          const old = prev.find((p) => p.id === m.id)
+          const old = prev.find((p) => normalizeModelKey(p.id) === normalizeModelKey(m.id))
           // ChatGPT (Codex) 是 SDK 内置的少量精选模型，拉取即全部启用，
           // 与登录自动拉取路径（handleCodexLogin）保持一致，避免新模型（如 gpt-5.6 系列）
           // 默认未启用而沉到「可用模型」折叠区，被误认为"拉不到"。
           if (isSubscriptionProvider) return { ...m, enabled: true }
-          return old ? { ...m, enabled: old.enabled } : { ...m, enabled: false }
+          if (!old) return { ...m, enabled: false }
+          // 手动添加过的模型保留用户设置的显示名与 source。
+          if (old.source === 'manual') {
+            return { ...m, name: old.name || m.name, enabled: old.enabled, source: 'manual' as const }
+          }
+          return { ...m, enabled: old.enabled }
         })
-        return [...manualKept, ...merged]
+        return dedupeChannelModels([...manualKept, ...merged])
       })
     } catch (error) {
       setFetchResult({ success: false, message: '拉取模型请求失败', models: [] })
