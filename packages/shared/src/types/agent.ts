@@ -288,6 +288,8 @@ export interface SDKUserMessage {
   isReplay?: boolean
   /** SDK 合成的消息（如 Skill 展开 prompt），非人类用户输入 */
   isSynthetic?: boolean
+  /** Pi 已消费的运行中引导；不代表此前的 run 被停止。 */
+  _promaSteered?: true
   /** Skills successfully loaded for this specific user input. */
   skill_activations?: SkillActivation[]
   /** 本轮真实文件改动汇总（主进程 turn-changes 录制器写入） */
@@ -1555,15 +1557,17 @@ export interface AgentDeferredQueueMessageInput extends AgentSendInput {
  * 不能依赖 renderer 的 streaming 快照。
  */
 export interface AgentSubmitOrEnqueueInput extends AgentDeferredQueueMessageInput {
-  /** after_current：本轮结束后发送；now：尽量立即注入，通道已结束时自动降级为 deferred queue。 */
-  dispatch: 'after_current' | 'now'
-  /** dispatch=now 时，是否软中断当前 turn。 */
+  /** steer：引导目标 run；after_current：本轮结束后发送；now：兼容旧注入调用。 */
+  dispatch: 'after_current' | 'now' | 'steer'
+  /** 引导只能送给用户发送时正在看的 run；结束后交给主进程队列。 */
+  expectedRun?: Pick<AgentActiveSessionSnapshot, 'runGeneration' | 'startedAt'>
+  /** 只用于旧的 dispatch=now；引导从不取消运行。 */
   interrupt?: boolean
 }
 
 export interface AgentSubmitOrEnqueueResult {
-  /** injected：已注入当前活跃 Agent；started：主进程已启动下一轮；queued：仍在等待。 */
-  disposition: 'injected' | 'started' | 'queued'
+  /** steering：已进入 Pi 引导队列，待下一请求消费；injected：兼容旧注入。 */
+  disposition: 'steering' | 'injected' | 'started' | 'queued'
 }
 
 /** 流式追加消息的输入参数（Agent 流式中发送新消息） */
@@ -1582,6 +1586,8 @@ export interface AgentQueueMessageInput {
    * false / undefined：排队追加（默认行为，turn 结束后才会被消费）。
    */
   interrupt?: boolean
+  /** 独立的引导语义：仅在 Pi 消费后将用户消息写入转录。 */
+  steering?: boolean
   /** 用户通过 /skill:xxx 引用的 Skill slug 列表 */
   mentionedSkills?: string[]
   /** 用户通过 #mcp:xxx 引用的 MCP 服务器名称列表 */

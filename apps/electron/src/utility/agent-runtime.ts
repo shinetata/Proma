@@ -274,7 +274,7 @@ async function handleQueryAbort(request: RuntimeRequest): Promise<void> {
 
 async function handleQueuedMessage(request: RuntimeRequest): Promise<void> {
   const payload = request.payload ?? {}
-  if (!activeQuery || typeof payload.sessionId !== 'string' || payload.sessionId !== activeQuery.sessionId) {
+  if (!activeQuery || request.queryId !== activeQuery.queryId || typeof payload.sessionId !== 'string' || payload.sessionId !== activeQuery.sessionId) {
     respondError(request, { code: 'agent.query.not_active', message: 'Agent session is not active' })
     return
   }

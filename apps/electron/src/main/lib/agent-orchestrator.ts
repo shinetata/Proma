@@ -1868,10 +1868,8 @@ export class AgentOrchestrator {
                   // 仅累积包含 tool_result 的 user 消息（跳过 SDK 重新发出的初始用户消息）
                   const content = (msg as { message?: { content?: Array<{ type: string }> } }).message?.content
                   const hasToolResult = Array.isArray(content) && content.some((b) => b.type === 'tool_result')
-                  if (hasToolResult) {
-                    observeTurnToolResult(sessionId)
-                    accumulatedMessages.push(msg)
-                  }
+                  if (hasToolResult) observeTurnToolResult(sessionId)
+                  if (hasToolResult || msg._promaSteered) accumulatedMessages.push(msg)
                 } else {
                   // 为结果消息注入渠道信息，确保持久化后能按模型上下文窗口计算压缩阈值
                   if (msg.type === 'result') {
@@ -1973,7 +1971,7 @@ export class AgentOrchestrator {
             if (msg.type === 'user') {
               const content = (msg as { message?: { content?: Array<{ type: string }> } }).message?.content
               const hasToolResult = Array.isArray(content) && content.some((b) => b.type === 'tool_result')
-              if (!hasToolResult) {
+              if (!hasToolResult && !msg._promaSteered) {
                 shouldEmit = false
               }
             }
@@ -2247,6 +2245,12 @@ export class AgentOrchestrator {
     return this.activeSessions.has(sessionId)
   }
 
+  getActiveRunIdentity(sessionId: string): Pick<AgentActiveSessionSnapshot, 'startedAt' | 'runGeneration'> | undefined {
+    const runGeneration = this.activeSessions.get(sessionId)
+    const startedAt = this.activeSessionStartedAt.get(sessionId)
+    return runGeneration != null && startedAt != null ? { startedAt, runGeneration } : undefined
+  }
+
   /** 返回主进程当前仍在执行的 Agent，会话重载时供 renderer 恢复运行指示。 */
   listActiveSessionSnapshots(): AgentActiveSessionSnapshot[] {
     return [...this.activeSessions.keys()].map((sessionId) => ({
@@ -2336,7 +2340,7 @@ export class AgentOrchestrator {
     rawText?: string,
     _priority?: string,
     presetUuid?: string,
-    opts?: { interrupt?: boolean },
+    opts?: { interrupt?: boolean; steering?: boolean },
     mentionedSkills?: string[],
     mentionedMcpServers?: string[],
     mentionedSessionIds?: string[],
@@ -2393,10 +2397,14 @@ export class AgentOrchestrator {
       enrichedText = `${referencedPlanningBlock}\n\n${enrichedText}`
     }
 
+    if (opts?.steering) {
+      enrichedText = `这是用户在执行中的引导。若新指令改变了正在做的事，并且已经建立可见任务，先更新相关任务进度，再继续。\n\n${enrichedText}`
+    }
     const uuid = presetUuid || randomUUID()
 
-    // 防重记录
+    // 同一个客户端消息在一次运行中只能进入 Pi 一次。
     const uuids = this.queuedMessageUuids.get(sessionId) ?? new Set<string>()
+    if (uuids.has(uuid)) return uuid
     uuids.add(uuid)
     this.queuedMessageUuids.set(sessionId, uuids)
 
@@ -2414,7 +2422,14 @@ export class AgentOrchestrator {
       await this.adapter.sendQueuedMessage(sessionId, sdkMessage, {
         ...(opts?.interrupt ? { interrupt: true } : {}),
         ...(mentionedSkills?.length ? { skillMentions: mentionedSkills } : {}),
+        ...(opts?.steering ? { steeringMessage: {
+          type: 'user', uuid, parent_tool_use_id: null, _promaSteered: true,
+          _createdAt: Date.now(), message: { content: [{ type: 'text', text: rawText ?? text }] },
+          ...(userVaultContext ? { _vaultFocus: { displayName: userVaultContext.displayName, rootPath: userVaultContext.rootPath, focus: userVaultContext.focus } } : {}),
+        } } : {}),
       })
+      // 引导在 Pi 消费时进入主流，保证 transcript 顺序与模型所见一致。
+      if (opts?.steering) return uuid
       console.log(`[Agent 编排] 追加消息已注入: sessionId=${sessionId}, uuid=${uuid}, interrupt=${!!opts?.interrupt}`)
 
       // 立即持久化到 JSONL — 仅存原始文本，不含 prompt 工程块（与 sendMessage 路径一致）
@@ -2441,7 +2456,7 @@ export class AgentOrchestrator {
     } catch (error) {
       uuids.delete(uuid)
       this.clearPendingUserSkillActivations(sessionId, uuid)
-      if (isMissingActiveQueueChannelError(error)) {
+      if (!opts?.steering && isMissingActiveQueueChannelError(error)) {
         console.warn(`[Agent 编排] 队列注入失败且消息通道已失效，释放陈旧运行状态: sessionId=${sessionId}`)
         this.activeSessions.delete(sessionId)
         this.activeSessionStartedAt.delete(sessionId)

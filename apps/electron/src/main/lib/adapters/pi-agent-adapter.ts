@@ -25,6 +25,7 @@ import type {
   AgentAssistantDelta,
   AgentToolCallDelta,
   SDKUserMessageInput,
+  SDKUserMessage,
   SkillActivation,
 } from '@proma/shared'
 import {
@@ -264,6 +265,8 @@ interface ActivePiSession {
   abortRequested: boolean
   interrupting: boolean
   pendingInterruptPrompts: PendingInterruptPrompt[]
+  steeringMessages: WeakMap<object, SDKUserMessage>
+  acceptingSteering: boolean
   interruptAbortPromise?: Promise<void>
   readySettled: boolean
   disposed: boolean
@@ -488,6 +491,8 @@ function createActivePiSession(): ActivePiSession {
     abortRequested: false,
     interrupting: false,
     pendingInterruptPrompts: [],
+    steeringMessages: new WeakMap(),
+    acceptingSteering: false,
     pendingSkillActivations: new PendingPromptSkillActivationTracker(),
     readySettled: false,
     disposed: false,
@@ -2038,7 +2043,16 @@ export class PiAgentAdapter implements AgentProviderAdapter {
       unsubscribe = session.subscribe((event: AgentSessionEvent) => {
         try {
           switch (event.type) {
+            case 'agent_start':
+              active.acceptingSteering = true
+              break
             case 'message_start': {
+              const steeringMessage = active.steeringMessages.get(event.message)
+              if (steeringMessage) {
+                active.steeringMessages.delete(event.message)
+                queue.push(steeringMessage)
+                break
+              }
               const prompt = getPiUserMessageText(event.message)
               if (!prompt) break
               const pending = active.pendingSkillActivations.consume(prompt)
@@ -2150,6 +2164,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
               break
             }
             case 'agent_end':
+              active.acceptingSteering = false
               completedAgentTurnPendingCompaction = false
               if (active.abortRequested || (active.interrupting && active.pendingInterruptPrompts.length > 0)) {
                 // 用户停止或插入新 prompt 时，当前 loop 的错误与 result 都不得泄漏到下一轮。
@@ -2477,6 +2492,23 @@ export class PiAgentAdapter implements AgentProviderAdapter {
       )
       : { content: message.message.content, activations: [] }
     const content = preparedPrompt.content
+    if (options?.steeringMessage) {
+      if (active.abortRequested) throw createAbortError()
+      if (active.disposed || !active.acceptingSteering || !session.isStreaming) {
+        throw new Error('当前会话没有正在运行的 Agent')
+      }
+      if (active.runtimeGuard?.shouldStopBeforeNextTurn()) throw new Error('Agent 已达到运行限制，无法继续引导')
+      // Proma 已完成显式 Skill 与上下文处理。Pi Agent 公共 steer API 保留
+      // user 对象身份：连续发送相同文案也能精确关联 UUID，不把展示文本发给模型。
+      const queued = { role: 'user' as const, content: [{ type: 'text' as const, text: content }], timestamp: Date.now() }
+      active.steeringMessages.set(queued, {
+        ...options.steeringMessage,
+        ...(preparedPrompt.activations.length ? { skill_activations: preparedPrompt.activations } : {}),
+      })
+      session.agent.steer(queued)
+      options.onAccepted?.()
+      return
+    }
     const skillActivationId = registerPromptSkillActivations(
       active,
       content,

@@ -5,9 +5,12 @@
  */
 
 import { atom } from 'jotai'
-import { DEFAULT_PRODUCTIVITY_TOOLS_SETTINGS, type ProductivityToolsSettings } from '@/types/settings'
+import { DEFAULT_PRODUCTIVITY_TOOLS_SETTINGS, normalizeAgentFollowUpMode, type AgentFollowUpMode, type ProductivityToolsSettings } from '@/types/settings'
 
 // ===== Jotai Atoms =====
+
+/** 运行中默认引导，也可设置为排队。 */
+export const agentFollowUpModeAtom = atom<AgentFollowUpMode>('steer')
 
 /** 粘贴长文本时是否自动转为附件 */
 export const longTextPasteAsAttachmentEnabledAtom = atom<boolean>(false)
@@ -31,6 +34,7 @@ export async function initializeUiPreferences(
   setRichTextRenderingEnabled?: (enabled: boolean) => void,
   setSessionHoverPreviewEnabled?: (enabled: boolean) => void,
   setProductivityTools?: (settings: ProductivityToolsSettings) => void,
+  setAgentFollowUpMode?: (mode: AgentFollowUpMode) => void,
 ): Promise<void> {
   try {
     const settings = await window.electronAPI.getSettings()
@@ -38,6 +42,7 @@ export async function initializeUiPreferences(
     setRichTextRenderingEnabled?.(settings.richTextRenderingEnabled ?? false)
     setSessionHoverPreviewEnabled?.(settings.sessionHoverPreviewEnabled ?? false)
     setProductivityTools?.(settings.productivityTools)
+    setAgentFollowUpMode?.(normalizeAgentFollowUpMode(settings.agentFollowUpMode))
   } catch (error) {
     console.error('[UI偏好] 初始化失败:', error)
   }

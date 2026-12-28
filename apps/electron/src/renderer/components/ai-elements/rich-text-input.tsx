@@ -13,6 +13,7 @@
  * - 自动扩高
  */
 
+import { resolveComposerEnterAction } from '@/lib/agent-steering'
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, useImperativeHandle, forwardRef } from 'react'
 import { useAtomValue } from 'jotai'
 import { useEditor, EditorContent } from '@tiptap/react'
@@ -144,7 +145,9 @@ interface RichTextInputProps {
   /** 草稿同步的停顿时间；省略时保留按帧同步的既有交互语义。 */
   draftSyncDelayMs?: number
   /** 提交回调（Enter 键）；传入值可避免草稿同步尚未提交时发送旧内容。 */
-  onSubmit: (content?: string, fromEditor?: boolean) => void
+  onSubmit: (content?: string, fromEditor?: boolean, invertFollowUp?: boolean) => void
+  /** 仅运行中响应单条消息的引导/排队反转快捷键。 */
+  canInvertFollowUp?: boolean
   /** 粘贴文件回调（拦截粘贴的文件） */
   onPasteFiles?: (files: File[]) => void
   /** 粘贴超长文本回调（由调用方决定是否转换为附件） */
@@ -216,6 +219,7 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
   onInputActivity,
   draftSyncDelayMs = 0,
   onSubmit,
+  canInvertFollowUp = false,
   onPasteFiles,
   onPasteLongText,
   longTextPasteThreshold,
@@ -285,6 +289,8 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
   // 发送模式引用
   const sendWithCmdEnterRef = useRef(sendWithCmdEnter)
   sendWithCmdEnterRef.current = sendWithCmdEnter
+  const canInvertFollowUpRef = useRef(canInvertFollowUp)
+  canInvertFollowUpRef.current = canInvertFollowUp
   // 工作区路径引用（给 @ 文件引用使用）
   const workspacePathRef = useRef<string | null>(workspacePath ?? null)
   workspacePathRef.current = workspacePath ?? null
@@ -834,10 +840,6 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
 
         // 发送/换行逻辑：根据 sendWithCmdEnter 模式决定行为
         if (event.key === 'Enter') {
-          const cmdEnterMode = sendWithCmdEnterRef.current
-          const hasCmd = event.metaKey || event.ctrlKey
-          const hasShift = event.shiftKey
-
           // 如果在代码块中，允许正常换行
           const { state } = view
           const { $from } = state.selection
@@ -861,14 +863,12 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
             return false
           }
 
-          // 判断是发送还是换行
-          const isSend = cmdEnterMode ? hasCmd : (!hasShift && !hasCmd)
-
-          if (isSend) {
+          const action = resolveComposerEnterAction(event, sendWithCmdEnterRef.current, canInvertFollowUpRef.current, isMac)
+          if (action !== 'newline') {
             event.preventDefault()
             // Enter 可能紧跟最后一次输入；先同步当前编辑器，再把最新 Markdown
             // 直接交给发送方，避免 rAF 批处理导致发送旧草稿。
-            onSubmitRef.current(editorRef.current ? flushPendingDraftSync(editorRef.current) : undefined, true)
+            if (!event.repeat) onSubmitRef.current(editorRef.current ? flushPendingDraftSync(editorRef.current) : undefined, true, action === 'invert')
             return true
           }
 
@@ -893,7 +893,7 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
               editorRef.current.chain().focus().splitListItem('listItem').run()
             }
           } else if (editorRef.current) {
-            if (hasShift) {
+            if (event.shiftKey) {
               // Shift+Enter：同段落内硬换行
               editorRef.current.chain().focus().setHardBreak().run()
             } else {

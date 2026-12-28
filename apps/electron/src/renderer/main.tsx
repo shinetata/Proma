@@ -51,6 +51,7 @@ import {
   initializeNotifications,
 } from './atoms/notifications'
 import {
+  agentFollowUpModeAtom,
   longTextPasteAsAttachmentEnabledAtom,
   richTextRenderingEnabledAtom,
   sessionHoverPreviewEnabledAtom,
@@ -645,6 +646,7 @@ function UiPreferencesInitializer(): null {
   const setRichTextRenderingEnabled = useSetAtom(richTextRenderingEnabledAtom)
   const setSessionHoverPreviewEnabled = useSetAtom(sessionHoverPreviewEnabledAtom)
   const setProductivityTools = useSetAtom(productivityToolsAtom)
+  const setAgentFollowUpMode = useSetAtom(agentFollowUpModeAtom)
 
   useEffect(() => {
     initializeUiPreferences(
@@ -652,8 +654,9 @@ function UiPreferencesInitializer(): null {
       setRichTextRenderingEnabled,
       setSessionHoverPreviewEnabled,
       setProductivityTools,
+      setAgentFollowUpMode,
     )
-  }, [setLongTextPasteAsAttachmentEnabled, setProductivityTools, setRichTextRenderingEnabled, setSessionHoverPreviewEnabled])
+  }, [setAgentFollowUpMode, setLongTextPasteAsAttachmentEnabled, setProductivityTools, setRichTextRenderingEnabled, setSessionHoverPreviewEnabled])
 
   return null
 }

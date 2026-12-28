@@ -1,3 +1,16 @@
+import type { AgentSubmitOrEnqueueInput } from '@proma/shared'
+
+type RunIdentity = NonNullable<AgentSubmitOrEnqueueInput['expectedRun']>
+
+/** 离开旧 run 后不将纠偏注入另一个正在运行的请求。 */
+export function matchesSteeringTarget(active?: RunIdentity, expected?: RunIdentity): boolean {
+  if (!active) return false
+  if (!expected) return true
+  return expected.runGeneration != null && active.runGeneration != null
+    ? active.runGeneration === expected.runGeneration
+    : active.startedAt === expected.startedAt
+}
+
 /**
  * Pi runtime 完成 query 与 renderer 收到终态事件之间，可能拒绝对旧通道的消息注入。
  * 这些错误表示消息尚未被接受，应转交 deferred queue，而不是暴露为用户发送失败。

@@ -111,7 +111,9 @@ import {
   getExplorationSidePanelTab,
 } from '@/atoms/agent-atoms'
 import { settingsOpenAtom } from '@/atoms/settings-tab'
-import { longTextPasteAsAttachmentEnabledAtom } from '@/atoms/ui-preferences'
+import { agentFollowUpModeAtom, longTextPasteAsAttachmentEnabledAtom } from '@/atoms/ui-preferences'
+import { agentSteeringMessagesAtomFamily } from '@/atoms/agent-steering'
+import { advanceSteeringProjection, removeSteeringProjection, resolveFollowUpDispatch, type SteeringRunIdentity } from '@/lib/agent-steering'
 import { channelsAtom, channelsLoadedAtom } from '@/atoms/channel-atoms'
 import { modelSelectorOpenAtom } from '@/atoms/model-selector-atoms'
 import { todoPlanningGroupsAtom } from '@/atoms/planning-atoms'
@@ -417,6 +419,9 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
   // 否则旧 run 与新 run 会交错，导致同一用户消息被重复展示或持久化。
   const [isStopping, setIsStopping] = React.useState(false)
   const sendWithCmdEnter = useAtomValue(sendWithCmdEnterAtom)
+  const agentFollowUpMode = useAtomValue(agentFollowUpModeAtom)
+  const setSteeringMessages = useSetAtom(agentSteeringMessagesAtomFamily(sessionId))
+  const preparingSteeringAttachmentsRef = React.useRef(false)
   const longTextPasteAsAttachmentEnabled = useAtomValue(longTextPasteAsAttachmentEnabledAtom)
   const stoppedByUser = stoppedByUserSessions.has(sessionId)
   const setLiveMessagesMap = useSetAtom(liveMessagesMapAtom)
@@ -998,6 +1003,8 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
 
   const sendPlainTextAgentMessage = React.useCallback(async (
     message: AgentQueuedMessage,
+    dispatch: 'now' | 'steer' = 'now',
+    expectedRun?: SteeringRunIdentity,
   ): Promise<void> => {
     const quotedSelectionBlock = message.quotedSelection
       ? buildQuotedSelectionBlock(message.quotedSelection)
@@ -1013,8 +1020,12 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
       return map
     })
 
-    // “立即发送”与后台续轮都由主进程用实时状态路由：活跃通道可用则注入，
-    // 否则保留到 deferred queue。这里的 streaming 只表达用户是否要求打断，不决定路由。
+    if (dispatch === 'steer') {
+      setSteeringMessages((items) => [
+        ...removeSteeringProjection(items, message.id), { message, target: expectedRun, status: 'sending' },
+      ])
+    }
+    // 主进程用实时运行代际决定引导还是排队，不依赖前端的 streaming 快照。
     const result = await window.electronAPI.submitOrEnqueueAgentMessage({
       queueMessageId: message.id,
       sessionId,
@@ -1025,14 +1036,19 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
       workspaceId: currentWorkspaceId || undefined,
       additionalDirectories: message.additionalDirectories,
       permissionModeOverride: permissionMode,
-      dispatch: 'now',
-      interrupt: streaming,
+      dispatch,
+      expectedRun,
       mentionedSkills: payload.mentions.mentionedSkills,
       mentionedMcpServers: payload.mentions.mentionedMcpServers,
       mentionedSessionIds: payload.mentions.mentionedSessionIds,
       mentionedTodoIds: payload.mentions.mentionedTodoIds,
       mentionedCalendarEventIds: payload.mentions.mentionedCalendarEventIds,
     })
+    if (result.disposition === 'steering') {
+      setSteeringMessages((items) => advanceSteeringProjection(items, message.id, 'waiting'))
+      return
+    }
+    if (dispatch === 'steer') setSteeringMessages((items) => removeSteeringProjection(items, message.id))
     if (result.disposition === 'injected') {
       appendLiveUserMessage(createUserSDKMessage(payload.rawText, message.id, Date.now()))
       setQueuedMessages((prev) => removeQueuedMessage(prev, message.id))
@@ -1059,7 +1075,7 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
     sessionId,
     setAgentStreamErrors,
     setQueuedMessages,
-    streaming,
+    setSteeringMessages,
   ])
 
   // 消息首次加载状态直接由同步缓存决定；缓存命中时首个 render 就显示历史，IPC 只做后台校准。
@@ -1354,7 +1370,8 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
       if (f.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(f.previewUrl)
       window.__pendingAgentFileData?.delete(f.id)
     }
-    setPendingFiles([])
+    const preparedIds = new Set(files.map((file) => file.id))
+    setPendingFiles((current) => current.filter((file) => !preparedIds.has(file.id)))
 
     return {
       referenceBlock: `<attached_files>\n${refs}\n</attached_files>\n\n`,
@@ -2022,13 +2039,14 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
   const externalSelectedModel = computedSelectedModel ?? stableSelectedModelRef.current
 
   /** 发送消息 */
-  const handleSend = React.useCallback(async (overrideText?: string, fromEditor = false): Promise<void> => {
+  const handleSend = React.useCallback(async (overrideText?: string, fromEditor = false, invertFollowUp = false): Promise<void> => {
     const currentDraft = store.get(agentSessionDraftsAtom).get(sessionId) ?? ''
     const text = (overrideText ?? currentDraft).trim()
     // 如果输入为空但有建议，使用建议内容
     const effectiveText = text || suggestion || ''
     const pendingFilesSnapshot = pendingFilesRef.current
     if (!messagesLoaded || (!effectiveText && pendingFilesSnapshot.length === 0) || !agentChannelId || !hasAvailableModel) return
+    if (preparingSteeringAttachmentsRef.current) return
     if (isStopping) {
       toast.info('正在停止上一轮 Agent', { description: '请等待停止完成后再发送消息。' })
       return
@@ -2045,8 +2063,56 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
     }
     const additionalDirectoriesForRun = createBaseAdditionalDirectories()
 
+    if (streaming && resolveFollowUpDispatch(agentFollowUpMode, invertFollowUp) === 'steer') {
+      const run = store.get(agentSessionStreamingStateAtomFamily(sessionId))
+      const expectedRun = run?.startedAt == null ? undefined : { startedAt: run.startedAt, runGeneration: run.runGeneration }
+      const id = crypto.randomUUID()
+      const createdAt = Date.now()
+      let attachmentContext: PreparedAgentAttachment | null = null
+      const quotedSelection = consumeQuotedSelection()
+      if (pendingFilesSnapshot.length > 0) {
+        preparingSteeringAttachmentsRef.current = true
+        const preview = createAgentQueuedMessage(effectiveText || '正在准备附件…', id, createdAt)
+        setSteeringMessages((items) => [...items, { message: preview, target: expectedRun, status: 'sending' }])
+        try {
+          attachmentContext = await preparePendingFilesForSend(pendingFilesSnapshot, additionalDirectoriesForRun)
+        } catch (error) {
+          toast.error('准备附件失败', { description: getErrorMessage(error) })
+        } finally {
+          preparingSteeringAttachmentsRef.current = false
+        }
+        if (!attachmentContext) {
+          setSteeringMessages((items) => removeSteeringProjection(items, id))
+          if (quotedSelection) setQuotedSelectionMap((prev) => prev.has(sessionId) ? prev : new Map(prev).set(sessionId, quotedSelection))
+          return
+        }
+      }
+      const message = createAgentQueuedMessage(effectiveText, id, createdAt, quotedSelection, attachmentContext ? {
+        fileReferenceBlock: attachmentContext.referenceBlock,
+        attachments: attachmentContext.attachments,
+        additionalDirectories: attachmentContext.additionalDirectories,
+      } : undefined)
+      // 文件保存期间可能已经开始输入下一条；不要清掉更新的草稿。
+      const latestDraft = attachmentContext ? richTextInputRef.current?.getMarkdown().trim() : text
+      if ((overrideText === undefined || fromEditor) && (latestDraft == null || latestDraft === text)) {
+        setInputContent('')
+        setInputHtmlContent('')
+      }
+      setPromptSuggestions((prev) => {
+        if (!prev.has(sessionId)) return prev
+        const map = new Map(prev)
+        map.delete(sessionId)
+        return map
+      })
+      void sendPlainTextAgentMessage(message, 'steer', expectedRun).catch((error) => {
+        console.error('[AgentView] 引导未确认:', error)
+        setSteeringMessages((items) => advanceSteeringProjection(items, id, 'unconfirmed'))
+      })
+      return
+    }
+
     if (streaming) {
-      // Agent 正在输出时，用户消息默认进入 Proma 托管队列，不打断当前 turn。
+      // 排队消息等完整运行结束后再由主进程派发。
       const attachmentContext = pendingFilesSnapshot.length > 0
         ? await preparePendingFilesForSend(pendingFilesSnapshot, additionalDirectoriesForRun)
         : null
@@ -2286,7 +2352,7 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
         return map
       })
     })
-  }, [createBaseAdditionalDirectories, preparePendingFilesForSend, restoreQueuedAttachmentsToPending, sessionId, agentChannelId, agentModelId, agentChannelProvider, currentWorkspaceId, streaming, backgroundWaiting, suggestion, hasAvailableModel, store, consumeQuotedSelection, setStreamingStates, setAgentStreamErrors, setPromptSuggestions, setInputContent, setLiveMessagesMap, setDraftSessionIds, setAgentSessions, permissionMode, messagesLoaded, setQueuedMessages, setQuotedSelectionMap, sendPlainTextAgentMessage, isLegacyTranscript, isStopping])
+  }, [createBaseAdditionalDirectories, preparePendingFilesForSend, restoreQueuedAttachmentsToPending, sessionId, agentChannelId, agentModelId, agentChannelProvider, currentWorkspaceId, streaming, backgroundWaiting, suggestion, hasAvailableModel, store, consumeQuotedSelection, setStreamingStates, setAgentStreamErrors, setPromptSuggestions, setInputContent, setLiveMessagesMap, setDraftSessionIds, setAgentSessions, permissionMode, messagesLoaded, setQueuedMessages, setQuotedSelectionMap, sendPlainTextAgentMessage, setSteeringMessages, agentFollowUpMode, setInputHtmlContent, isLegacyTranscript, isStopping])
 
   /** 停止生成。异常流未发出终态时，允许再次下发幂等的 abort 请求。 */
   const handleStop = React.useCallback((): void => {
@@ -2662,6 +2728,8 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
     const message = queuedMessages.find((item) => item.id === messageId)
     if (!message) return
 
+    const run = store.get(agentSessionStreamingStateAtomFamily(sessionId))
+    const expectedRun = run?.startedAt == null ? undefined : { startedAt: run.startedAt, runGeneration: run.runGeneration }
     queuedSendInFlightRef.current = true
     sendingQueuedMessageIdsRef.current.add(messageId)
     void window.electronAPI.cancelAgentQueuedMessage({ sessionId, messageId })
@@ -2671,10 +2739,13 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
           return
         }
         setQueuedMessages((prev) => removeQueuedMessage(prev, messageId))
-        return sendPlainTextAgentMessage(message).catch((error) => {
-          console.error('[AgentView] 队列消息发送失败:', error)
-          toast.error('队列消息发送失败', { description: String(error) })
-          setQueuedMessages((prev) => restoreQueuedMessageToFront(prev, message))
+        return sendPlainTextAgentMessage(message, streaming ? 'steer' : 'now', expectedRun).catch((error) => {
+          console.error('[AgentView] 队列消息发送未确认:', error)
+          if (streaming) setSteeringMessages((items) => advanceSteeringProjection(items, message.id, 'unconfirmed'))
+          else {
+            toast.error('队列消息发送失败', { description: String(error) })
+            setQueuedMessages((prev) => restoreQueuedMessageToFront(prev, message))
+          }
         })
       })
       .catch((error) => {
@@ -2685,7 +2756,20 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
         sendingQueuedMessageIdsRef.current.delete(messageId)
         queuedSendInFlightRef.current = false
       })
-  }, [canSendQueuedNow, queuedMessages, sendPlainTextAgentMessage, setQueuedMessages, streaming])
+  }, [canSendQueuedNow, queuedMessages, sendPlainTextAgentMessage, sessionId, setQueuedMessages, setSteeringMessages, store, streaming])
+
+  const handleRecoverSteeringMessage = React.useCallback((message: AgentQueuedMessage): void => {
+    if (richTextInputRef.current?.getMarkdown().trim() || store.get(agentSessionDraftsAtom).get(sessionId)?.trim()) {
+      toast.info('请先发送或清空当前草稿，再取回消息')
+      return
+    }
+    setInputContent(message.text)
+    setInputHtmlContent('')
+    restoreQueuedAttachmentsToPending(message.attachments)
+    const quote = message.quotedSelection
+    if (quote) setQuotedSelectionMap((prev) => new Map(prev).set(sessionId, quote))
+    setSteeringMessages((items) => removeSteeringProjection(items, message.id))
+  }, [restoreQueuedAttachmentsToPending, sessionId, setInputContent, setInputHtmlContent, setQuotedSelectionMap, setSteeringMessages, store])
 
   const handleRecallQueuedMessage = React.useCallback((messageId: string): void => {
     const message = queuedMessages.find((item) => item.id === messageId)
@@ -2895,6 +2979,8 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
         const latestContent = richTextInputRef.current?.getMarkdown()
         void handleSend(latestContent, true)
       }}
+      onMouseDown={(event) => { if (event.button === 0) event.preventDefault() }}
+      aria-label={streaming ? (agentFollowUpMode === 'steer' ? '引导当前执行' : '加入发送队列') : '发送消息'}
       disabled={!canSend}
     >
       <CornerDownLeft className="size-[22px]" />
@@ -2903,7 +2989,7 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
 
   const sendControl = streaming ? (
     <>
-      {hasTextInput && sendButton}
+      {sendButton}
       {stopControl}
     </>
   ) : sendButton
@@ -2981,6 +3067,7 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
           sessionPath={sessionPath}
           attachedDirs={allAttachedDirs}
           stoppedByUser={stoppedByUser}
+          onRecoverSteeringMessage={handleRecoverSteeringMessage}
           onRetry={handleRetry}
           onRetryInNewSession={handleRetryInNewSession}
           onRelinkProjectRoot={handleRelinkProjectRoot}
@@ -3129,6 +3216,7 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
               onInputActivity={handleInputActivity}
               draftSyncDelayMs={300}
               onSubmit={handleSend}
+              canInvertFollowUp={streaming && !isStopping}
               onPasteFiles={handlePasteFiles}
               onPasteLongText={handlePasteLongText}
               voiceInputId={agentVoiceInputId}

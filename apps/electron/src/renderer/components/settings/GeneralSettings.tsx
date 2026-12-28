@@ -38,6 +38,7 @@ import {
   DEFAULT_NOTIFICATION_SOUNDS,
 } from '@/atoms/notifications'
 import {
+  agentFollowUpModeAtom,
   longTextPasteAsAttachmentEnabledAtom,
   richTextRenderingEnabledAtom,
   sessionHoverPreviewEnabledAtom,
@@ -51,7 +52,8 @@ import { cn } from '@/lib/utils'
 import { channelsAtom } from '@/atoms/channel-atoms'
 import { detectIsMac, detectIsWindows } from '@/lib/platform'
 import { getEffectiveSoundPackId } from '@/lib/notification-sound-selection'
-import type { NotificationSoundId, NotificationSoundType, NotificationSoundSettings, ProductivityToolsSettings, AgentTitleGenerationSettings } from '@/types/settings'
+import { toast } from 'sonner'
+import type { AgentFollowUpMode, NotificationSoundId, NotificationSoundType, NotificationSoundSettings, ProductivityToolsSettings, AgentTitleGenerationSettings } from '@/types/settings'
 
 /** emoji-mart 选择回调的 emoji 对象类型 */
 interface EmojiMartEmoji {
@@ -72,6 +74,8 @@ export function GeneralSettings(): React.ReactElement {
   const [richTextRenderingEnabled, setRichTextRenderingEnabled] = useAtom(richTextRenderingEnabledAtom)
   const [sessionHoverPreviewEnabled, setSessionHoverPreviewEnabled] = useAtom(sessionHoverPreviewEnabledAtom)
   const [productivityTools, setProductivityTools] = useAtom(productivityToolsAtom)
+  const [agentFollowUpMode, setAgentFollowUpMode] = useAtom(agentFollowUpModeAtom)
+  const [savingFollowUpMode, setSavingFollowUpMode] = React.useState(false)
   const [isEditingName, setIsEditingName] = React.useState(false)
   const [nameInput, setNameInput] = React.useState(userProfile.userName)
   const [showEmojiPicker, setShowEmojiPicker] = React.useState(false)
@@ -105,6 +109,21 @@ export function GeneralSettings(): React.ReactElement {
       await updateProductivityTools(next)
     } catch {
       setProductivityTools(previous)
+    }
+  }
+
+  const handleFollowUpModeChange = async (mode: AgentFollowUpMode): Promise<void> => {
+    const previous = agentFollowUpMode
+    setAgentFollowUpMode(mode)
+    setSavingFollowUpMode(true)
+    try {
+      await window.electronAPI.updateSettings({ agentFollowUpMode: mode })
+    } catch (error) {
+      console.error('[通用设置] 保存运行中发送方式失败:', error)
+      setAgentFollowUpMode(previous)
+      toast.error('保存运行中发送方式失败')
+    } finally {
+      setSavingFollowUpMode(false)
     }
   }
 
@@ -343,6 +362,20 @@ export function GeneralSettings(): React.ReactElement {
             description="更多语言支持即将推出"
           >
             <span className="text-[13px] text-foreground/40">简体中文</span>
+          </SettingsRow>
+          <SettingsRow
+            label="运行中发送"
+            description={`引导当前执行，或等本轮结束后再发送。${isMac ? '⇧⌘Enter' : 'Ctrl+Shift+Enter'} 可对单条消息反转。`}
+          >
+            <Select value={agentFollowUpMode} onValueChange={handleFollowUpModeChange} disabled={savingFollowUpMode}>
+              <SelectTrigger className="w-[100px]" aria-label="运行中发送">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="steer">引导</SelectItem>
+                <SelectItem value="queue">排队</SelectItem>
+              </SelectContent>
+            </Select>
           </SettingsRow>
           <SettingsToggle
             label="Todo"

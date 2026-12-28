@@ -3710,7 +3710,7 @@ export function registerIpcHandlers(): void {
         }
         // runGeneration 是主进程内部运行身份；renderer IPC 绝不能指定或复用它。
         const { runGeneration: _ignoredRunGeneration, ...publicInput } = input as AgentSendInput & { runGeneration?: unknown }
-        await runAgent(publicInput, event.sender)
+        await runAgent(publicInput, event.sender, releaseStart)
       } finally {
         releaseStart()
       }

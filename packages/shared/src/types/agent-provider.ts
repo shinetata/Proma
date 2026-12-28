@@ -5,7 +5,8 @@
  * 当前实现：PiAgentAdapter（可选 in-process）与 PiUtilityAdapter（默认 per-session utility runtime）。
  */
 
-import type { SDKMessage } from './agent'
+import type { SDKMessage, SDKUserMessage } from './agent'
+import type { VaultFocusAttribution } from './vault'
 
 /** SDK 用户消息（队列消息注入用，匹配 SDK SDKUserMessage 结构） */
 export interface SDKUserMessageInput {
@@ -21,6 +22,8 @@ export interface SDKUserMessageInput {
 export interface SendQueuedMessageOptions {
   /** 先取消当前 turn，再把消息作为新一轮用户输入发送 */
   interrupt?: boolean
+  /** Pi 实际消费时通过既有 SDK 流发布的正式用户消息。 */
+  steeringMessage?: SDKUserMessage & { _createdAt: number; _vaultFocus?: VaultFocusAttribution }
   /** 当前用户输入显式引用的 Skill name（兼容历史 slug 已在编排层归一化） */
   skillMentions?: string[]
   /** runtime/adapter 已接收消息后回调；用于调用方区分失败时是否可回滚本地历史 */

@@ -98,6 +98,8 @@ import { rememberStopGenerationTarget } from '@/lib/stop-generation-target'
 import { doesWorkspaceChangeAffectPreview } from '@/components/diff/preview-open-path'
 import { removeQueuedMessage, createQueuedAgentStreamState, createAgentQueuedMessage } from '@/lib/agent-message-queue'
 import { createAgentStreamEventBatcher } from '@/lib/agent-stream-event-batcher'
+import { agentSteeringMessagesAtomFamily } from '@/atoms/agent-steering'
+import { removeSteeringProjection, settleSteeringRun } from '@/lib/agent-steering'
 import { getChangedWorkspaceComponentFromSdkMessage, shouldRevealChangedWorkspaceComponentImmediately } from '@/lib/agent-component-activation'
 import {
   isSameOrNewerRun,
@@ -615,6 +617,8 @@ export function useGlobalAgentListeners(): void {
           return map
         })
         if (acceptedRunStart) promoteDelegatedSessionForRunStart(status.sessionId, status.startedAt)
+        // 引导刚好遇上上一轮收尾时可能转为普通发送，启动事件也替换同 UUID 投影。
+        store.set(agentSteeringMessagesAtomFamily(status.sessionId), (items) => removeSteeringProjection(items, status.messageId))
         store.set(agentSessionMessageQueueAtom, (prev) => {
           const current = prev.get(status.sessionId) ?? []
           const next = removeQueuedMessage(current, status.messageId)
@@ -1269,6 +1273,11 @@ export function useGlobalAgentListeners(): void {
             }
           }
 
+          if (payload.message.type === 'user' && payload.message._promaSteered && typeof msgRecord.uuid === 'string') {
+            const messageId = msgRecord.uuid
+            store.set(agentSteeringMessagesAtomFamily(sessionId), (items) => removeSteeringProjection(items, messageId))
+          }
+
           // prompt_suggestion 不是对话转录消息，不能进入 liveMessages（会被错误渲染到最后一条助手消息中）
           // 它通过下方 legacyEvents 分支写入 agentPromptSuggestionsAtom，显示在输入框上方
           if (msgRecord.type === 'prompt_suggestion') {
@@ -1576,6 +1585,9 @@ export function useGlobalAgentListeners(): void {
         // 不发"任务已完成"通知（任务并未真正完成）、不清后台任务列表、不重载消息——
         // 等后台任务完成时 Agent 会自动唤醒续轮。
         const backgroundTasksPending = data.backgroundTasksPending === true
+        if (!backgroundTasksPending) {
+          store.set(agentSteeringMessagesAtomFamily(data.sessionId), (items) => settleSteeringRun(items, data))
+        }
         if (!backgroundTasksPending && (data.runGeneration != null || data.startedAt != null)) {
           const terminalRun = { startedAt: data.startedAt, runGeneration: data.runGeneration }
           const previousTerminalRun = latestTerminalRun.get(data.sessionId)

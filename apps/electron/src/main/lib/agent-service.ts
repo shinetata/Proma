@@ -44,7 +44,7 @@ import { AgentOrchestrator } from './agent-orchestrator'
 import { getAgentSessionWorkspacePath } from './config-paths'
 import { getAgentWorkspaceBySlug, getProjectFilesPath } from './agent-workspace-manager'
 import { getLocalProjectRootStatus } from './project-root-health'
-import { getAgentSessionMeta, markAgentSessionDeleting, updateAgentSessionMeta } from './agent-session-manager'
+import { getAgentSessionMeta, isAgentSessionDeleting, markAgentSessionDeleting, updateAgentSessionMeta } from './agent-session-manager'
 import { setAgentStopper, setHeadlessAgentRunner } from './agent-headless-runner-registry'
 import { getHeadlessAgentRunTarget } from './agent-headless-run-target'
 import { sendAgentStreamComplete } from './agent-completion-payload'
@@ -52,7 +52,7 @@ import { browserController } from './browser-controller'
 import { AgentStreamForwarder } from './agent-stream-forwarder'
 import { AgentStreamRouteRegistry } from './agent-stream-route-registry'
 import { AgentQueueCoordinator } from './agent-queue-coordinator'
-import { isStaleActiveQueueError } from './agent-queue-routing'
+import { isStaleActiveQueueError, matchesSteeringTarget } from './agent-queue-routing'
 import { shouldStopBeforeAgentRun } from './agent-stop-policy'
 
 // ===== 实例创建 =====
@@ -163,7 +163,7 @@ function getMainRendererWebContents(): WebContents | null {
 }
 
 const agentQueueCoordinator = new AgentQueueCoordinator({
-  isActive: (sessionId) => orchestrator.isActive(sessionId),
+  isActive: (sessionId) => startingAgentSessions.has(sessionId) || orchestrator.isActive(sessionId),
   getWebContents: (sessionId) => streamRoutes.get(sessionId)?.target ?? getMainRendererWebContents(),
   startRun: (input, webContents) => runAgent(input, webContents),
   sendStarted: (webContents, status) => {
@@ -183,7 +183,12 @@ export function reserveAgentSessionStart(sessionId: string): () => void {
     throw new Error('会话正在启动或运行中，请等待当前请求结束后再发送。')
   }
   startingAgentSessions.add(sessionId)
-  return () => startingAgentSessions.delete(sessionId)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    startingAgentSessions.delete(sessionId)
+  }
 }
 
 export function isAgentSessionBusy(sessionId: string): boolean {
@@ -283,6 +288,7 @@ function reclaimRunScratchResources(sessionId: string): void {
 export async function runAgent(
   input: AgentRunInput,
   webContents: WebContents,
+  releaseStart?: () => void,
 ): Promise<void> {
   const route = registerWebContents(input.sessionId, webContents)
   // deferred queue runs carry their queue id as an internal extension.
@@ -320,6 +326,7 @@ export async function runAgent(
         }
       },
       onComplete: (messages, opts) => {
+        releaseStart?.()
         publishRunStopped(input.sessionId, opts?.stoppedByUser, opts?.startedAt, opts?.runGeneration)
         eventBus.emit(input.sessionId, {
           kind: 'proma_event',
@@ -354,6 +361,7 @@ export async function runAgent(
         reclaimRunScratchResources(input.sessionId)
       },
       onRunStarted: ({ startedAt, runGeneration }) => {
+        releaseStart?.()
         eventBus.emit(input.sessionId, {
           kind: 'proma_event',
           event: { type: 'run_started', startedAt, runGeneration },
@@ -374,6 +382,7 @@ export async function runAgent(
       },
     })
   } catch (err) {
+    releaseStart?.()
     console.error('[Agent 服务] runAgent 未处理异常:', err)
     const errorMessage = err instanceof Error ? err.message : '未知错误'
     const target = streamRoutes.getTargetIfOwner(input.sessionId, route.ownerId)
@@ -652,7 +661,7 @@ export async function queueAgentMessage(
     input.rawUserMessage,
     undefined,
     input.uuid,
-    { interrupt: input.interrupt },
+    { interrupt: input.interrupt, steering: input.steering },
     input.mentionedSkills,
     input.mentionedMcpServers,
     input.mentionedSessionIds,
@@ -669,23 +678,27 @@ export async function submitOrEnqueueAgentMessage(
   input: AgentSubmitOrEnqueueInput,
   webContents: WebContents,
 ): Promise<AgentSubmitOrEnqueueResult> {
+  if (isAgentSessionDeleting(input.sessionId)) throw new Error('会话正在删除，无法发送消息')
   rebindWebContents(input.sessionId, webContents)
 
-  if (input.dispatch === 'now' && orchestrator.isActive(input.sessionId)) {
+  const steering = input.dispatch === 'steer'
+  const activeRun = orchestrator.getActiveRunIdentity(input.sessionId)
+  if ((input.dispatch === 'now' && activeRun) || (steering && matchesSteeringTarget(activeRun, input.expectedRun))) {
     try {
       await queueAgentMessage({
         sessionId: input.sessionId,
         userMessage: input.userMessage,
         rawUserMessage: input.rawUserMessage,
         uuid: input.queueMessageId,
-        interrupt: input.interrupt,
+        interrupt: !steering && input.interrupt,
+        steering,
         mentionedSkills: input.mentionedSkills,
         mentionedMcpServers: input.mentionedMcpServers,
         mentionedSessionIds: input.mentionedSessionIds,
         mentionedTodoIds: input.mentionedTodoIds,
         mentionedCalendarEventIds: input.mentionedCalendarEventIds,
       }, webContents)
-      return { disposition: 'injected' }
+      return { disposition: steering ? 'steering' : 'injected' }
     } catch (error) {
       // Pi Utility 在 query 结束、renderer 尚未收到 STREAM_COMPLETE 的窗口会拒绝注入。
       // 该消息尚未被 SDK 接受，安全地降级到主进程队列，而非向用户暴露瞬态错误。
@@ -694,6 +707,7 @@ export async function submitOrEnqueueAgentMessage(
     }
   }
 
+  if (isAgentSessionDeleting(input.sessionId)) throw new Error('会话正在删除，无法发送消息')
   const disposition = agentQueueCoordinator.enqueue(input)
   return { disposition: disposition === 'started' ? 'started' : 'queued' }
 }

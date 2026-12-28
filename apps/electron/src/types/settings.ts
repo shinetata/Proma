@@ -285,6 +285,12 @@ export function normalizeProductivityToolsSettings(input: unknown): Productivity
 export const BROWSER_RISK_DISCLAIMER_VERSION = 1
 
 /** 应用设置 */
+export type AgentFollowUpMode = 'steer' | 'queue'
+
+export function normalizeAgentFollowUpMode(value: unknown): AgentFollowUpMode {
+  return value === 'queue' ? 'queue' : 'steer'
+}
+
 export interface AppSettings {
   /** 主题模式 */
   themeMode: ThemeMode
@@ -370,6 +376,8 @@ export interface AppSettings {
   archiveAfterDays?: number
   /** 发送消息快捷键模式：true = Cmd/Ctrl+Enter 发送，false(默认) = Enter 发送 */
   sendWithCmdEnter?: boolean
+  /** 模型运行时收到新消息的处理方式，默认引导当前执行。 */
+  agentFollowUpMode?: AgentFollowUpMode
   /** 用户自定义快捷键覆盖 */
   shortcutOverrides?: ShortcutOverrides
   /** 左侧会话列表悬浮预览迷你地图（默认 false，需手动开启） */
