@@ -394,6 +394,8 @@ export interface ChannelsConfig {
   version: number
   /** 已应用的一次性预设模型更新 ID，避免重复补回用户已删除的候选模型 */
   appliedPresetModelUpdates?: string[]
+  /** 是否已经播过 DeepSeek 预设渠道；播过之后用户删除就不再自动补回 */
+  deepseekPresetSeeded?: boolean
   /** 渠道列表 */
   channels: Channel[]
 }

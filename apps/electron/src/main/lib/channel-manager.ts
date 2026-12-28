@@ -538,35 +538,42 @@ function decryptKey(encryptedKey: string): string {
  * 获取所有渠道
  *
  * 返回的渠道中 apiKey 保持加密状态。
- * 首次调用时，如果没有任何 DeepSeek 渠道，自动创建预设渠道。
+ * 仅在首次使用（配置里尚未播过）且没有任何 DeepSeek 渠道时，自动创建预设渠道；
+ * 播过之后用户主动删除的 DeepSeek 渠道不会被重新补回。
  */
 export function listChannels(): Channel[] {
   const config = readConfig()
+  if (config.deepseekPresetSeeded) return config.channels
 
-  // 首次使用：如果没有 DeepSeek 渠道，自动创建预设
   const hasDeepSeek = config.channels.some(
     (c) => c.provider === 'deepseek' || c.baseUrl.includes('api.deepseek.com'),
   )
-  if (!hasDeepSeek) {
-    const now = Date.now()
-    const presetChannel: Channel = {
-      id: randomUUID(),
-      name: 'DeepSeek',
-      provider: 'deepseek',
-      baseUrl: PROVIDER_DEFAULT_URLS.deepseek,
-      apiKey: encryptApiKey(''),
-      models: cloneModels(DEEPSEEK_PRESET_MODELS),
-      enabled: false,
-      createdAt: now,
-      updatedAt: now,
-    }
-    config.channels.push(presetChannel)
-    writeConfig(config)
-    console.log('[渠道管理] 已自动创建 DeepSeek 预设渠道')
+  if (hasDeepSeek) {
+    // 旧配置没有标记：记下已经播过，之后用户删除渠道才不会再次被补回。
+    writeConfig({ ...config, deepseekPresetSeeded: true })
     return config.channels
   }
 
-  return config.channels
+  const now = Date.now()
+  const presetChannel: Channel = {
+    id: randomUUID(),
+    name: 'DeepSeek',
+    provider: 'deepseek',
+    baseUrl: PROVIDER_DEFAULT_URLS.deepseek,
+    apiKey: encryptApiKey(''),
+    models: cloneModels(DEEPSEEK_PRESET_MODELS),
+    enabled: false,
+    createdAt: now,
+    updatedAt: now,
+  }
+  const nextConfig: ChannelsConfig = {
+    ...config,
+    channels: [...config.channels, presetChannel],
+    deepseekPresetSeeded: true,
+  }
+  writeConfig(nextConfig)
+  console.log('[渠道管理] 已自动创建 DeepSeek 预设渠道')
+  return nextConfig.channels
 }
 
 /**

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import * as os from 'node:os'
 import { join } from 'node:path'
 import { serializeCodexCredentials } from '@proma/shared'
@@ -31,12 +31,12 @@ mock.module('node:os', () => ({
   homedir: () => tempHome,
 }))
 
-function writeChannels(channels: unknown[]): void {
+function writeChannels(channels: unknown[], extra: Record<string, unknown> = {}): void {
   const configDir = join(tempHome, '.proma')
   mkdirSync(configDir, { recursive: true })
   writeFileSync(
     join(configDir, 'channels.json'),
-    JSON.stringify({ version: 2, channels }),
+    JSON.stringify({ version: 2, channels, ...extra }),
     'utf-8',
   )
 }
@@ -107,5 +107,63 @@ describe('渠道运行时认证解析', () => {
 
     await expect(channelManager.resolveChannelRuntimeApiKey('api-key-channel'))
       .resolves.toBe('plain-api-key')
+  })
+})
+
+describe('DeepSeek 预设渠道', () => {
+  const deepSeekChannel = {
+    id: 'deepseek-channel',
+    name: 'DeepSeek',
+    provider: 'deepseek',
+    baseUrl: 'https://api.deepseek.com/anthropic',
+    apiKey: '',
+    models: [{ id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', enabled: true }],
+    enabled: false,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+
+  function readRawConfig(): { channels: unknown[]; deepseekPresetSeeded?: boolean } {
+    return JSON.parse(readFileSync(join(tempHome, '.proma', 'channels.json'), 'utf-8'))
+  }
+
+  test('Given 全新空配置 When 列出渠道 Then 自动创建 DeepSeek 预设且只创建一次', () => {
+    writeChannels([])
+
+    const first = channelManager.listChannels()
+    expect(first.filter((c) => c.provider === 'deepseek')).toHaveLength(1)
+    expect(readRawConfig().deepseekPresetSeeded).toBe(true)
+
+    channelManager.listChannels()
+    expect(readRawConfig().channels).toHaveLength(1)
+  })
+
+  test('Given 新建的 DeepSeek 预设 When 删除后再列出 Then 不会被重新补回', () => {
+    writeChannels([])
+    const deepseek = channelManager.listChannels().find((c) => c.provider === 'deepseek')!
+
+    channelManager.deleteChannel(deepseek.id)
+
+    expect(channelManager.listChannels().some((c) => c.provider === 'deepseek')).toBe(false)
+    expect(readRawConfig().channels).toHaveLength(0)
+  })
+
+  test('Given 已有 DeepSeek 渠道的旧配置（无标记）When 删除后再列出 Then 补记标记且不再补回', () => {
+    writeChannels([deepSeekChannel])
+
+    const before = channelManager.listChannels()
+    expect(before).toHaveLength(1)
+    expect(readRawConfig().deepseekPresetSeeded).toBe(true)
+
+    channelManager.deleteChannel(deepSeekChannel.id)
+
+    expect(channelManager.listChannels()).toHaveLength(0)
+    expect(readRawConfig().channels).toHaveLength(0)
+  })
+
+  test('Given 已标记且没有 DeepSeek 的配置 When 列出渠道 Then 不补回', () => {
+    writeChannels([], { deepseekPresetSeeded: true })
+
+    expect(channelManager.listChannels()).toHaveLength(0)
   })
 })
