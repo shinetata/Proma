@@ -7,7 +7,7 @@
 
 import * as React from 'react'
 import { useAtom, useAtomValue } from 'jotai'
-import { Check } from 'lucide-react'
+import { Check, Minus, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   SettingsSection,
@@ -24,12 +24,15 @@ import {
   applyThemeToDOM,
 } from '@/atoms/theme'
 import {
-  markdownFontSizeAtom,
-  updateMarkdownFontSize,
-} from '@/atoms/markdown-font-size'
+  applyFontSizeSettingsToDOM,
+  createFontSizeSettingsPatch,
+  fontSizeSettingsAtom,
+  normalizeFontSize,
+} from '@/atoms/font-size-settings'
 import { cn } from '@/lib/utils'
 import { detectIsWindows } from '@/lib/platform'
-import type { ThemeMode, ThemeStyle, MarkdownFontSize } from '../../../types'
+import type { ThemeMode, ThemeStyle } from '../../../types'
+import type { FontSizeKey } from '@/atoms/font-size-settings'
 
 // ===== Logo 资源导入（用于图标选择器） =====
 import promaBlackLogo from '@/assets/bots/proma-logos/proma-black.png'
@@ -63,13 +66,6 @@ const THEME_OPTIONS = [
   { value: 'dark', label: '深色' },
   { value: 'system', label: '跟随系统' },
   { value: 'special', label: '特殊风格' },
-]
-
-/** 文字大小选项 */
-const MARKDOWN_FONT_SIZE_OPTIONS = [
-  { value: 'small', label: '小' },
-  { value: 'medium', label: '标准' },
-  { value: 'large', label: '大' },
 ]
 
 /** 特殊风格 ID（排除 default） */
@@ -175,14 +171,14 @@ const ICON_VARIANTS: readonly IconVariant[] = [
 /** 根据平台返回缩放快捷键提示 */
 const isMac = navigator.userAgent.includes('Mac')
 const ZOOM_HINT = isMac
-  ? '使用 ⌘+ 放大、⌘- 缩小、⌘0 恢复默认大小'
-  : '使用 Ctrl++ 放大、Ctrl+- 缩小、Ctrl+0 恢复默认大小'
+  ? '⌘+ / ⌘- 调整文字大小，⌘0 恢复默认；⌘⇧+ / ⌘⇧- 缩放整个界面'
+  : 'Ctrl++ / Ctrl+- 调整文字大小，Ctrl+0 恢复默认；Ctrl+Shift++ / Ctrl+Shift+- 缩放整个界面'
 
 export function AppearanceSettings(): React.ReactElement {
   const [themeMode, setThemeMode] = useAtom(themeModeAtom)
   const [themeStyle, setThemeStyle] = useAtom(themeStyleAtom)
   const systemIsDark = useAtomValue(systemIsDarkAtom)
-  const [markdownFontSize, setMarkdownFontSize] = useAtom(markdownFontSizeAtom)
+  const [fontSizes, setFontSizes] = useAtom(fontSizeSettingsAtom)
 
   /** 切换主题模式 */
   const handleThemeChange = React.useCallback((value: string) => {
@@ -207,12 +203,17 @@ export function AppearanceSettings(): React.ReactElement {
     applyThemeToDOM('special', style, systemIsDark)
   }, [setThemeMode, setThemeStyle, systemIsDark])
 
-  /** 切换 Markdown 字号 */
-  const handleMarkdownFontSizeChange = React.useCallback((value: string) => {
-    const size = value as MarkdownFontSize
-    setMarkdownFontSize(size)
-    updateMarkdownFontSize(size)
-  }, [setMarkdownFontSize])
+  /** 更新一项字号并持久化 */
+  const handleFontSizeChange = React.useCallback((key: FontSizeKey, value: number) => {
+    const size = normalizeFontSize(key, value)
+    if (size === fontSizes[key]) return
+    const next = { ...fontSizes, [key]: size }
+    setFontSizes(next)
+    applyFontSizeSettingsToDOM(next)
+    void window.electronAPI.updateSettings(createFontSizeSettingsPatch(next, [key])).catch((error: unknown) => {
+      console.error('[字号] 持久化失败:', error)
+    })
+  }, [fontSizes, setFontSizes])
 
   return (
     <div className="space-y-6">
@@ -252,12 +253,29 @@ export function AppearanceSettings(): React.ReactElement {
             description={ZOOM_HINT}
           />
 
-          <SettingsSegmentedControl
-            label="文字大小"
-            description="调整会话列表、对话内容和 Markdown 文档的文字大小"
-            value={markdownFontSize}
-            onValueChange={handleMarkdownFontSizeChange}
-            options={MARKDOWN_FONT_SIZE_OPTIONS}
+          <FontSizeRow
+            label="正文文字"
+            description="会话内容与 Markdown 文档的阅读字号；界面元素不随之放大"
+            size={fontSizes.content}
+            min={10}
+            max={22}
+            onChange={(value) => handleFontSizeChange('content', value)}
+          />
+          <FontSizeRow
+            label="代码文字"
+            description="代码块与行内代码的字号"
+            size={fontSizes.code}
+            min={10}
+            max={16}
+            onChange={(value) => handleFontSizeChange('code', value)}
+          />
+          <FontSizeRow
+            label="终端文字"
+            description="侧栏终端面板的字号"
+            size={fontSizes.terminal}
+            min={10}
+            max={20}
+            onChange={(value) => handleFontSizeChange('terminal', value)}
           />
 
         </SettingsCard>
@@ -265,6 +283,45 @@ export function AppearanceSettings(): React.ReactElement {
 
       <AppIconPicker />
     </div>
+  )
+}
+
+interface FontSizeRowProps {
+  label: string
+  description: string
+  size: number
+  min: number
+  max: number
+  onChange: (size: number) => void
+}
+
+function FontSizeRow({ label, description, size, min, max, onChange }: FontSizeRowProps): React.ReactElement {
+  return (
+    <SettingsRow label={label} description={description}>
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          aria-label={`减小${label}字号`}
+          disabled={size <= min}
+          onClick={() => onChange(size - 1)}
+          className="flex size-9 items-center justify-center rounded-md border border-border/80 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <Minus className="size-4" />
+        </button>
+        <span className="min-w-11 text-center text-base font-medium tabular-nums" aria-label={`${label} ${size} 像素`}>
+          {size}px
+        </span>
+        <button
+          type="button"
+          aria-label={`增大${label}字号`}
+          disabled={size >= max}
+          onClick={() => onChange(size + 1)}
+          className="flex size-9 items-center justify-center rounded-md border border-border/80 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <Plus className="size-4" />
+        </button>
+      </div>
+    </SettingsRow>
   )
 }
 

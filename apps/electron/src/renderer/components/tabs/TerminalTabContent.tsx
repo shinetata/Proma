@@ -1,10 +1,12 @@
 import * as React from 'react'
+import { useAtomValue } from 'jotai'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import type { TerminalOutputEvent } from '@proma/shared'
 import '@xterm/xterm/css/xterm.css'
 import { detectIsWindows } from '@/lib/platform'
 import { getWindowsPtyOptions } from '@/lib/terminal-windows-pty'
+import { fontSizeSettingsAtom } from '@/atoms/font-size-settings'
 
 // 保持系统等宽字体的字形度量；仅在 Powerline 私有区字符缺字时回退到 Nerd Font。
 const TERMINAL_FONT_FALLBACKS = [
@@ -37,6 +39,8 @@ export function TerminalTabContent({ terminalId, sessionId, cwd, terminateOnUnmo
   const hostRef = React.useRef<HTMLDivElement>(null)
   const terminalRef = React.useRef<Terminal>()
   const fitAddonRef = React.useRef<FitAddon>()
+  const fitRef = React.useRef<() => void>(() => {})
+  const terminalFontSize = useAtomValue(fontSizeSettingsAtom).terminal
   const lastPtyDimensionsRef = React.useRef<{ cols: number; rows: number }>()
   // StrictMode 会模拟一次卸载再挂载；用单调 generation 区分真实关闭与这次重挂载。
   const lifecycleGenerationRef = React.useRef(0)
@@ -52,7 +56,7 @@ export function TerminalTabContent({ terminalId, sessionId, cwd, terminateOnUnmo
       // 兼容路径，避免 resize 或输入回车时与 ConPTY 重复重排而导致光标上跳。
       reflowCursorLine: false,
       fontFamily: TERMINAL_FONT_FALLBACKS,
-      fontSize: 13,
+      fontSize: terminalFontSize,
       lineHeight: 1.25,
       scrollback: 5_000,
       windowsPty: detectIsWindows() ? getWindowsPtyOptions() : undefined,
@@ -86,6 +90,7 @@ export function TerminalTabContent({ terminalId, sessionId, cwd, terminateOnUnmo
         // 终端字体尚未完成测量时忽略；下一次布局变化会再次尝试。
       }
     }
+    fitRef.current = fit
     const resizeObserver = new ResizeObserver(fit)
     resizeObserver.observe(host)
     // 同步完成首帧测量，创建 PTY 时直接使用真实行列，避免 Windows 首次 80×24 → 实际尺寸的重排。
@@ -183,6 +188,13 @@ export function TerminalTabContent({ terminalId, sessionId, cwd, terminateOnUnmo
       }
     }
   }, [cwd, sessionId, terminalId, terminateOnUnmount])
+
+  React.useEffect(() => {
+    const terminal = terminalRef.current
+    if (!terminal) return
+    terminal.options.fontSize = terminalFontSize
+    fitRef.current()
+  }, [terminalFontSize])
 
   return (
     <div className="h-full w-full overflow-hidden bg-[#111113] p-2">

@@ -43,6 +43,14 @@ import {
 import { activeViewAtom } from '@/atoms/active-view'
 import { useCreateSession } from '@/hooks/useCreateSession'
 import { useShortcut } from '@/hooks/useShortcut'
+import {
+  applyFontSizeSettingsToDOM,
+  createFontSizeSettingsPatch,
+  DEFAULT_FONT_SIZE_SETTINGS,
+  fontSizeSettingsAtom,
+  normalizeFontSize,
+  type FontSizeKey,
+} from '@/atoms/font-size-settings'
 import { useCloseTab } from '@/hooks/useCloseTab'
 import {
   initShortcutRegistry,
@@ -57,6 +65,11 @@ import {
   VOICE_DICTATION_CLEAR_PREVIEW_EVENT,
   VOICE_DICTATION_PREVIEW_EVENT,
 } from '@/lib/voice-input-focus'
+
+function isTerminalFocused(): boolean {
+  const activeElement = document.activeElement
+  return activeElement instanceof Element && activeElement.closest('.xterm') !== null
+}
 
 /**
  * 快捷键初始化 + 全局 Handler 注册
@@ -73,6 +86,7 @@ export function GlobalShortcuts(): null {
   const setShortcutOverrides = useSetAtom(shortcutOverridesAtom)
   const shortcutOverrides = useAtomValue(shortcutOverridesAtom)
   const setSendWithCmdEnter = useSetAtom(sendWithCmdEnterAtom)
+  const [fontSizes, setFontSizes] = useAtom(fontSizeSettingsAtom)
   const { createAgent } = useCreateSession()
 
   // Tab 管理（用于关闭标签页）
@@ -156,7 +170,40 @@ export function GlobalShortcuts(): null {
   // 同时注册到快捷键系统（用于设置面板展示和自定义，实际触发走 IPC）
   useShortcut('close-tab', handleCloseTab)
 
-  // ===== 快捷键 Handler =====
+  // 正文字号快捷键；终端获得焦点时只调整终端字号。
+  const adjustFontSizes = useCallback((delta: number, terminalOnly: boolean) => {
+    const keys: FontSizeKey[] = terminalOnly ? ['terminal'] : ['content', 'code', 'terminal']
+    const next = { ...fontSizes }
+    const changed: FontSizeKey[] = []
+    for (const key of keys) {
+      const value = normalizeFontSize(key, next[key] + delta)
+      if (value === next[key]) continue
+      next[key] = value
+      changed.push(key)
+    }
+    if (changed.length === 0) return
+    setFontSizes(next)
+    applyFontSizeSettingsToDOM(next)
+    void window.electronAPI.updateSettings(createFontSizeSettingsPatch(next, changed)).catch((error: unknown) => {
+      console.error('[字号] 快捷键持久化失败:', error)
+    })
+  }, [fontSizes, setFontSizes])
+
+  const resetFontSizes = useCallback(() => {
+    setFontSizes(DEFAULT_FONT_SIZE_SETTINGS)
+    applyFontSizeSettingsToDOM(DEFAULT_FONT_SIZE_SETTINGS)
+    void window.electronAPI.updateSettings(createFontSizeSettingsPatch(DEFAULT_FONT_SIZE_SETTINGS)).catch((error: unknown) => {
+      console.error('[字号] 重置失败:', error)
+    })
+  }, [setFontSizes])
+
+  useShortcut('font-size-increase', useCallback(() => {
+    adjustFontSizes(1, isTerminalFocused())
+  }, [adjustFontSizes]))
+  useShortcut('font-size-decrease', useCallback(() => {
+    adjustFontSizes(-1, isTerminalFocused())
+  }, [adjustFontSizes]))
+  useShortcut('font-size-reset', resetFontSizes)
 
   // Cmd+, → 打开设置
   useShortcut(

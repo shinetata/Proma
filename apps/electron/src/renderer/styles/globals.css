@@ -154,11 +154,19 @@ body {
     /* 虚线边框色（新会话按钮、搜索按钮） */
     --dashed-border: 0 0% 9% / 0.35;
     --dashed-border-hover: 0 0% 9% / 0.50;
-    /* Markdown 预览正文字号（medium 档默认；initializer 加载用户偏好后会覆盖） */
-    --md-preview-font-size: 16px;
+    /* 正文、代码字号偏好（初始化后由 font-size-settings atom 覆盖） */
+    --content-font-size: 15px;
+    --code-font-size: 12px;
+    --content-font-delta: calc(var(--content-font-size, 15px) - 15px);
+    --content-font-size-secondary: min(
+      calc(var(--content-font-size, 15px) - 1px),
+      max(14px, calc(var(--content-font-size, 15px) - 2px))
+    );
+    --code-font-delta: calc(var(--code-font-size, 12px) - 12px);
     --sidebar-list-surface: 0 0% 98.4%;  /* 商业版 0.21.88 新增 */
-    --reading-font-size-offset: 0px;  /* 商业版 0.21.88 新增 */
-    --chat-body-font-size: var(--md-preview-font-size, 16px);  /* 商业版 0.21.88 新增 */
+    --md-preview-font-size: var(--content-font-size, 15px);
+    --reading-font-size-offset: var(--content-font-delta, 0px);
+    --chat-body-font-size: var(--content-font-size, 15px);
   }
 
   .dark {
@@ -1524,6 +1532,25 @@ body {
 }
 
 /* ===== prose inline code：移除 Tailwind Typography 默认的前后反引号伪元素 ===== */
+.prose code,
+.tiptap code {
+  font-size: var(--code-font-size, 12px);
+}
+
+.prose pre,
+.tiptap pre,
+.code-block-wrapper pre.shiki,
+.ProseMirror pre.markdown-code-block {
+  font-size: var(--code-font-size, 12px);
+}
+
+.prose pre code,
+.tiptap pre code,
+.code-block-wrapper pre.shiki code,
+.ProseMirror pre.markdown-code-block code {
+  font-size: inherit;
+}
+
 .prose code::before,
 .prose code::after {
   content: none;
@@ -3400,7 +3427,7 @@ body {
   animation-fill-mode: forwards;
 }
 .memory-page-editor {
-  --md-preview-font-size: calc(16px + var(--reading-font-size-offset, 0px));
+  --md-preview-font-size: var(--content-font-size, 15px);
   --vault-editor-horizontal-inset: 24px;
   --ink-editor-line-height: 1.8;
 }

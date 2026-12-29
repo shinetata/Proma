@@ -475,6 +475,9 @@ export interface ElectronAPI {
   /** 订阅用户手动切换主题事件（跨窗口同步，返回清理函数） */
   onThemeSettingsChanged: (callback: (payload: { themeMode: string; themeStyle: string }) => void) => () => void
 
+  /** 订阅字体字号变化（跨窗口同步，返回清理函数） */
+  onFontSettingsChanged: (callback: (settings: Pick<AppSettings, 'contentFontSize' | 'codeFontSize' | 'terminalFontSize'>) => void) => () => void
+
   // ===== Scratch Pad =====
 
   /** 从磁盘加载 scratch-pad.md */
@@ -1758,6 +1761,12 @@ const electronAPI: ElectronAPI = {
     const listener = (_: unknown, payload: { themeMode: string; themeStyle: string }): void => callback(payload)
     ipcRenderer.on(SETTINGS_IPC_CHANNELS.ON_THEME_SETTINGS_CHANGED, listener)
     return () => { ipcRenderer.removeListener(SETTINGS_IPC_CHANNELS.ON_THEME_SETTINGS_CHANGED, listener) }
+  },
+
+  onFontSettingsChanged: (callback: (settings: Pick<AppSettings, 'contentFontSize' | 'codeFontSize' | 'terminalFontSize'>) => void) => {
+    const listener = (_: unknown, settings: Pick<AppSettings, 'contentFontSize' | 'codeFontSize' | 'terminalFontSize'>): void => callback(settings)
+    ipcRenderer.on(SETTINGS_IPC_CHANNELS.ON_FONT_SETTINGS_CHANGED, listener)
+    return () => { ipcRenderer.removeListener(SETTINGS_IPC_CHANNELS.ON_FONT_SETTINGS_CHANGED, listener) }
   },
 
   // Scratch Pad 持久化

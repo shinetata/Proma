@@ -2182,6 +2182,31 @@ export function registerIpcHandlers(): void {
         })
       }
 
+      if (
+        updates.contentFontSize !== undefined
+        || updates.codeFontSize !== undefined
+        || updates.terminalFontSize !== undefined
+      ) {
+        const payload = {
+          contentFontSize: result.contentFontSize ?? (
+            result.markdownFontSize === 'small'
+              ? 14
+              : result.markdownFontSize === 'medium'
+                ? 16
+                : result.markdownFontSize === 'large'
+                  ? 18
+                  : 15
+          ),
+          codeFontSize: result.codeFontSize,
+          terminalFontSize: result.terminalFontSize,
+        }
+        BrowserWindow.getAllWindows().forEach((win) => {
+          if (win.webContents.id !== event.sender.id) {
+            win.webContents.send(SETTINGS_IPC_CHANNELS.ON_FONT_SETTINGS_CHANGED, payload)
+          }
+        })
+      }
+
       return result
     }
   )

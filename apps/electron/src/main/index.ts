@@ -383,9 +383,9 @@ function installWindowsZoomInFallback(win: BrowserWindow): void {
   if (process.platform !== 'win32') return
 
   win.webContents.on('before-input-event', (event, input) => {
-    if (input.type !== 'keyDown' || !input.control || input.alt || input.meta) return
+    if (input.type !== 'keyDown' || !input.control || !input.shift || input.alt || input.meta) return
 
-    // Windows 下主键盘的 Ctrl++ 常会以 Ctrl+= 上报；小键盘加号也需要兜底。
+    // Windows 下主键盘的 Ctrl+Shift++ 常会以 Ctrl+Shift+= 上报；小键盘加号也需要兜底。
     const key = input.key.toLowerCase()
     if (!['=', '+', 'numadd', 'add'].includes(key)) return
 

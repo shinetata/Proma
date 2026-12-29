@@ -58,10 +58,7 @@ import {
   productivityToolsAtom,
   initializeUiPreferences,
 } from './atoms/ui-preferences'
-import {
-  markdownFontSizeAtom,
-  initializeMarkdownFontSize,
-} from './atoms/markdown-font-size'
+import { fontSizeSettingsAtom, initializeFontSizeSettings } from './atoms/font-size-settings'
 import { useGlobalAgentListeners } from './hooks/useGlobalAgentListeners'
 import { tabsAtom, activeTabIdAtom, getPersistableTabState } from './atoms/tab-atoms'
 import type { TabItem } from './atoms/tab-atoms'
@@ -662,16 +659,14 @@ function UiPreferencesInitializer(): null {
 }
 
 /**
- * Markdown 字号初始化组件
+ * 字号初始化组件
  *
- * 从主进程加载字号档位，写入 :root CSS 变量驱动 Markdown 预览。
+ * 从主进程加载正文、代码和终端字号，并同步应用到 CSS 与各窗口。
  */
-function MarkdownFontSizeInitializer(): null {
-  const setMarkdownFontSize = useSetAtom(markdownFontSizeAtom)
+function FontSizeSettingsInitializer(): null {
+  const setFontSizes = useSetAtom(fontSizeSettingsAtom)
 
-  useEffect(() => {
-    initializeMarkdownFontSize(setMarkdownFontSize)
-  }, [setMarkdownFontSize])
+  useEffect(() => initializeFontSizeSettings(setFontSizes), [setFontSizes])
 
   return null
 }
@@ -993,7 +988,7 @@ if (isQuickTaskWindow) {
     ReactDOM.createRoot(document.getElementById('root')!).render(
       <React.StrictMode>
         <ThemeInitializer />
-        <MarkdownFontSizeInitializer />
+        <FontSizeSettingsInitializer />
         <DetachedPreviewApp />
         <Toaster position="top-right" offset={{ top: 58, right: 12 }} />
       </React.StrictMode>
@@ -1004,6 +999,7 @@ if (isQuickTaskWindow) {
     ReactDOM.createRoot(document.getElementById('root')!).render(
       <React.StrictMode>
         <ThemeInitializer />
+        <FontSizeSettingsInitializer />
         <WorkspaceMemoryWindowApp />
         <Toaster position="top-right" offset={{ top: 58, right: 12 }} />
       </React.StrictMode>
@@ -1014,6 +1010,7 @@ if (isQuickTaskWindow) {
     ReactDOM.createRoot(document.getElementById('root')!).render(
       <React.StrictMode>
         <ThemeInitializer />
+        <FontSizeSettingsInitializer />
         <BotWindowApp />
         <Toaster position="top-right" offset={{ top: 58, right: 12 }} />
       </React.StrictMode>
@@ -1037,7 +1034,7 @@ if (isQuickTaskWindow) {
       <NotificationsInitializer />
       <DockBadgeInitializer />
       <UiPreferencesInitializer />
-      <MarkdownFontSizeInitializer />
+      <FontSizeSettingsInitializer />
       <AgentListenersInitializer />
       <UpdaterInitializer />
       <AutomationInitializer />

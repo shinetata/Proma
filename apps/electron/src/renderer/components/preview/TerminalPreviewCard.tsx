@@ -27,6 +27,7 @@ import {
   type PreviewPhase,
 } from '@/components/preview/preview-activity'
 import { attachTerminalStream } from '@/components/preview/terminal-stream-bridge'
+import { fontSizeSettingsAtom } from '@/atoms/font-size-settings'
 
 /**
  * 预览终端的固定排版：80 列 × 24 行，对应 800×480 像素盒（5:3）。
@@ -90,6 +91,8 @@ export function TerminalPreviewContent({
 }: TerminalPreviewContentProps): React.ReactElement {
   const hostRef = React.useRef<HTMLDivElement | null>(null)
   const frameRef = React.useRef<HTMLDivElement | null>(null)
+  const terminalRef = React.useRef<Terminal | null>(null)
+  const terminalFontSize = useAtomValue(fontSizeSettingsAtom).terminal
   const [scale, setScale] = React.useState(PREVIEW_INITIAL_SCALE)
   const [unavailable, setUnavailable] = React.useState(false)
 
@@ -105,7 +108,7 @@ export function TerminalPreviewContent({
     const terminal = new Terminal({
       cols: PREVIEW_COLS,
       rows: PREVIEW_ROWS,
-      fontSize: 14,
+      fontSize: terminalFontSize,
       lineHeight: 1.3,
       fontFamily: 'Menlo, Consolas, monospace',
       convertEol: true,
@@ -116,6 +119,7 @@ export function TerminalPreviewContent({
       theme: { background: '#111113', foreground: '#e6e6e9' },
     })
     terminal.open(host)
+    terminalRef.current = terminal
 
     const detach = attachTerminalStream({
       terminalId,
@@ -135,8 +139,13 @@ export function TerminalPreviewContent({
       detach()
       observer.disconnect()
       terminal.dispose()
+      terminalRef.current = null
     }
   }, [terminalId])
+
+  React.useEffect(() => {
+    if (terminalRef.current) terminalRef.current.options.fontSize = terminalFontSize
+  }, [terminalFontSize])
 
   return (
     <div

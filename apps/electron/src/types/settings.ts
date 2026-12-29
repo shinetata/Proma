@@ -386,8 +386,14 @@ export interface AppSettings {
   longTextPasteAsAttachmentEnabled?: boolean
   /** 输入框是否渲染 Markdown 富文本格式（默认 false，关闭后为纯文本模式，仍保留 Mention 引用） */
   richTextRenderingEnabled?: boolean
-  /** Markdown 预览字号档位（默认 'medium'，对应 15px） */
+  /** 旧版 Markdown 预览字号档位；仅在 contentFontSize 缺失时作为迁移回退值。 */
   markdownFontSize?: MarkdownFontSize
+  /** 正文与 Markdown 阅读字号（默认 15px，范围 10–22px）。 */
+  contentFontSize?: number
+  /** 代码块与行内代码字号（默认 12px，范围 10–16px）。 */
+  codeFontSize?: number
+  /** 终端字号（默认 14px，范围 10–20px）。 */
+  terminalFontSize?: number
   /** 应用图标变体 ID（dock + window icon），'default' 或 logo 变体 id */
   appIconVariant?: string
   /** 语音输入设置（Access Token 以加密态存储，由专用服务解密后返回渲染进程） */
@@ -464,6 +470,8 @@ export const SETTINGS_IPC_CHANNELS = {
   ON_SYSTEM_THEME_CHANGED: 'settings:system-theme-changed',
   /** 用户手动切换主题时广播给所有窗口 */
   ON_THEME_SETTINGS_CHANGED: 'settings:theme-settings-changed',
+  /** 正文、代码、终端字号变化时广播给其他渲染进程窗口。 */
+  ON_FONT_SETTINGS_CHANGED: 'settings:font-settings-changed',
   /** Proma Bot 入口开关变化（菜单里切换时广播） */
   ON_BOT_PREVIEW_CHANGED: 'settings:bot-preview-changed',
 } as const

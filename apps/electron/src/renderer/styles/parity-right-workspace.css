@@ -4,7 +4,7 @@
 }
 .workspace-preview {
   container: workspace-preview / inline-size;
-  --md-preview-font-size: calc(16px + var(--reading-font-size-offset, 0px));
+  --md-preview-font-size: var(--content-font-size, 15px);
   --diffs-font-size: 14px;
   --diffs-line-height: 22px;
 }
