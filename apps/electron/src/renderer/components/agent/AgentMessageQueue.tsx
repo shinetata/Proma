@@ -136,7 +136,7 @@ export function AgentMessageQueue({
               </div>
               <div className="flex shrink-0 items-center gap-0.5">
                 <QueueIconButton
-                  label={interruptsCurrentTurn ? '引导当前执行' : '立即发送'}
+                  label={interruptsCurrentTurn ? '立即发送（打断当前执行）' : '立即发送'}
                   disabled={!canSendNow}
                   onClick={() => onSendNow(item.id)}
                 >

@@ -1152,11 +1152,9 @@ function ScheduledRunBadge(): React.ReactElement {
   )
 }
 
-export function UserInputMessage({ message, onAgentHistoryQuoteClick, deliveryStatus, onRecover }: {
+function UserInputMessage({ message, onAgentHistoryQuoteClick }: {
   message: SDKUserMessage
   onAgentHistoryQuoteClick?: (quote: QuotedSelection) => void
-  deliveryStatus?: string
-  onRecover?: () => void
 }): React.ReactElement {
   const rawText = extractUserText(message) ?? ''
   const isScheduledRun = rawText.includes(SCHEDULED_RUN_MARKER)
@@ -1269,18 +1267,8 @@ export function UserInputMessage({ message, onAgentHistoryQuoteClick, deliverySt
           <ScheduledRunBadge />
         </div>
       )}
-      {(text || meta.createdAt || deliveryStatus || message._promaSteered) && (
+      {(text || meta.createdAt) && (
         <MessageActions className="user-message-actions mt-1.5 gap-2 pr-1">
-          {(deliveryStatus || message._promaSteered) && (
-            <span role={deliveryStatus ? 'status' : undefined} className="text-xs text-muted-foreground">
-              {deliveryStatus ?? '已引导当前执行'}
-            </span>
-          )}
-          {onRecover && (
-            <button type="button" onClick={onRecover} className="rounded px-1 text-xs text-foreground/75 hover:text-foreground focus-visible:outline focus-visible:outline-1">
-              取回草稿
-            </button>
-          )}
           {meta.createdAt && (
             <span className="message-time pr-1 text-[14px] leading-none tabular-nums text-foreground/45">
               {formatMessageTime(meta.createdAt)}

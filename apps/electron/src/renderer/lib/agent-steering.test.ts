@@ -1,9 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { normalizeAgentFollowUpMode } from '../../types/settings'
-import { advanceSteeringProjection, removeSteeringProjection, resolveComposerEnterAction, resolveFollowUpDispatch, settleSteeringRun, type SteeringProjection } from './agent-steering'
+import { resolveComposerEnterAction, resolveFollowUpDispatch } from './agent-steering'
 
-const run = { startedAt: 123, runGeneration: 7 }
-const pending: SteeringProjection = { message: { id: 'follow-up', text: '先核对前端反馈', createdAt: 125 }, target: run, status: 'sending' }
 const keys = { metaKey: false, ctrlKey: false, shiftKey: false, altKey: false }
 
 describe('运行中消息的编辑器行为', () => {
@@ -29,32 +27,5 @@ describe('运行中消息的编辑器行为', () => {
     expect(resolveComposerEnterAction(keys, false, true, true)).toBe('send')
     expect(resolveComposerEnterAction({ ...keys, shiftKey: true }, false, true, true)).toBe('newline')
     expect(resolveComposerEnterAction({ ...keys, metaKey: true }, true, true, true)).toBe('send')
-  })
-})
-
-describe('引导消息先回显再确认', () => {
-  test('接纳回执只是等待；消费事件才移除投影', () => {
-    const waiting = advanceSteeringProjection([pending], pending.message.id, 'waiting')
-    expect(waiting[0]?.status).toBe('waiting')
-    expect(removeSteeringProjection(waiting, pending.message.id)).toEqual([])
-  })
-
-  test('消费先于 IPC 回执时不重新插入投影', () => {
-    const consumed = removeSteeringProjection([pending], pending.message.id)
-    expect(advanceSteeringProjection(consumed, pending.message.id, 'waiting')).toBe(consumed)
-  })
-
-  test('本轮结束后留下可取回的消息，迟到接纳不改回等待', () => {
-    const ended = settleSteeringRun([pending], run)
-    expect(ended[0]?.status).toBe('not-applied')
-    expect(advanceSteeringProjection(ended, pending.message.id, 'waiting')).toBe(ended)
-  })
-
-  test('迟到的旧轮完成不会影响新轮，已有正式消息也不会显示为失败', () => {
-    const items = [pending]
-    expect(settleSteeringRun(items, { ...run, runGeneration: 6 })).toBe(items)
-    expect(settleSteeringRun(items, { ...run, messages: [
-      { id: pending.message.id, role: 'user', content: pending.message.text, createdAt: 125 },
-    ] })).toEqual([])
   })
 })

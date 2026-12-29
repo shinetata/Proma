@@ -112,8 +112,7 @@ import {
 } from '@/atoms/agent-atoms'
 import { settingsOpenAtom } from '@/atoms/settings-tab'
 import { agentFollowUpModeAtom, longTextPasteAsAttachmentEnabledAtom } from '@/atoms/ui-preferences'
-import { agentSteeringMessagesAtomFamily } from '@/atoms/agent-steering'
-import { advanceSteeringProjection, removeSteeringProjection, resolveFollowUpDispatch, type SteeringRunIdentity } from '@/lib/agent-steering'
+import { resolveFollowUpDispatch, type SteeringRunIdentity } from '@/lib/agent-steering'
 import { channelsAtom, channelsLoadedAtom } from '@/atoms/channel-atoms'
 import { modelSelectorOpenAtom } from '@/atoms/model-selector-atoms'
 import { todoPlanningGroupsAtom } from '@/atoms/planning-atoms'
@@ -420,7 +419,6 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
   const [isStopping, setIsStopping] = React.useState(false)
   const sendWithCmdEnter = useAtomValue(sendWithCmdEnterAtom)
   const agentFollowUpMode = useAtomValue(agentFollowUpModeAtom)
-  const setSteeringMessages = useSetAtom(agentSteeringMessagesAtomFamily(sessionId))
   const preparingSteeringAttachmentsRef = React.useRef(false)
   const longTextPasteAsAttachmentEnabled = useAtomValue(longTextPasteAsAttachmentEnabledAtom)
   const stoppedByUser = stoppedByUserSessions.has(sessionId)
@@ -992,6 +990,26 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
     })
   }, [sessionId, store])
 
+  /** 撤回本轮的乐观用户消息；若已由新 run 接管（标记不同）则保留。 */
+  const removeLiveUserMessage = React.useCallback((uuid: string, runStartedAt?: number) => {
+    store.set(liveMessagesMapAtom, (prev) => {
+      const current = prev.get(sessionId)
+      if (!current?.length) return prev
+      const next = current.filter((message) => {
+        const record = message as unknown as Record<string, unknown>
+        if (record.uuid !== uuid) return true
+        const marker = record._promaLiveRunStartedAt
+        if (runStartedAt == null || typeof marker !== 'number') return false
+        return marker !== runStartedAt
+      })
+      if (next.length === current.length) return prev
+      const map = new Map(prev)
+      if (next.length === 0) map.delete(sessionId)
+      else map.set(sessionId, next)
+      return map
+    })
+  }, [sessionId, store])
+
   const clearStoppedByUser = React.useCallback(() => {
     store.set(stoppedByUserSessionsAtom, (prev: Set<string>) => {
       if (!prev.has(sessionId)) return prev
@@ -1020,44 +1038,54 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
       return map
     })
 
+    // 运行中发送先按 ChatGPT 的方式把消息作为普通用户消息插入当前对话，
+    // 不额外显示任何引导/等待状态；随后主进程中断当前生成并处理这条新指令。
+    const optimisticRunStartedAt = dispatch === 'steer'
+      ? (expectedRun?.startedAt ?? store.get(agentSessionStreamingStateAtomFamily(sessionId))?.startedAt)
+      : undefined
     if (dispatch === 'steer') {
-      setSteeringMessages((items) => [
-        ...removeSteeringProjection(items, message.id), { message, target: expectedRun, status: 'sending' },
-      ])
+      const optimistic = createUserSDKMessage(payload.rawText, message.id, message.createdAt ?? Date.now())
+      appendLiveUserMessage({
+        ...optimistic,
+        ...(optimisticRunStartedAt != null ? { _promaLiveRunStartedAt: optimisticRunStartedAt } : {}),
+      } as SDKMessage)
     }
-    // 主进程用实时运行代际决定引导还是排队，不依赖前端的 streaming 快照。
-    const result = await window.electronAPI.submitOrEnqueueAgentMessage({
-      queueMessageId: message.id,
-      sessionId,
-      userMessage: payload.sdkText,
-      rawUserMessage: payload.rawText,
-      channelId: agentChannelId,
-      modelId: agentModelId || undefined,
-      workspaceId: currentWorkspaceId || undefined,
-      additionalDirectories: message.additionalDirectories,
-      permissionModeOverride: permissionMode,
-      dispatch,
-      expectedRun,
-      mentionedSkills: payload.mentions.mentionedSkills,
-      mentionedMcpServers: payload.mentions.mentionedMcpServers,
-      mentionedSessionIds: payload.mentions.mentionedSessionIds,
-      mentionedTodoIds: payload.mentions.mentionedTodoIds,
-      mentionedCalendarEventIds: payload.mentions.mentionedCalendarEventIds,
-    })
-    if (result.disposition === 'steering') {
-      setSteeringMessages((items) => advanceSteeringProjection(items, message.id, 'waiting'))
-      return
+
+    let result: Awaited<ReturnType<typeof window.electronAPI.submitOrEnqueueAgentMessage>>
+    try {
+      result = await window.electronAPI.submitOrEnqueueAgentMessage({
+        queueMessageId: message.id,
+        sessionId,
+        userMessage: payload.sdkText,
+        rawUserMessage: payload.rawText,
+        channelId: agentChannelId,
+        modelId: agentModelId || undefined,
+        workspaceId: currentWorkspaceId || undefined,
+        additionalDirectories: message.additionalDirectories,
+        permissionModeOverride: permissionMode,
+        dispatch,
+        expectedRun,
+        mentionedSkills: payload.mentions.mentionedSkills,
+        mentionedMcpServers: payload.mentions.mentionedMcpServers,
+        mentionedSessionIds: payload.mentions.mentionedSessionIds,
+        mentionedTodoIds: payload.mentions.mentionedTodoIds,
+        mentionedCalendarEventIds: payload.mentions.mentionedCalendarEventIds,
+      })
+    } catch (error) {
+      if (dispatch === 'steer') removeLiveUserMessage(message.id, optimisticRunStartedAt)
+      throw error
     }
-    if (dispatch === 'steer') setSteeringMessages((items) => removeSteeringProjection(items, message.id))
-    if (result.disposition === 'injected') {
-      appendLiveUserMessage(createUserSDKMessage(payload.rawText, message.id, Date.now()))
+    if (result.disposition === 'steering' || result.disposition === 'injected') {
+      if (result.disposition === 'injected' && dispatch !== 'steer') {
+        appendLiveUserMessage(createUserSDKMessage(payload.rawText, message.id, Date.now()))
+      }
       setQueuedMessages((prev) => removeQueuedMessage(prev, message.id))
       return
     }
 
+    // 目标 run 已结束：撤回旧 run 的乐观回显，回到普通队列或新 run 的等待流程。
+    if (dispatch === 'steer') removeLiveUserMessage(message.id, optimisticRunStartedAt)
     if (result.disposition === 'started') {
-      // 主进程在 IPC 返回前已发出 started 事件时，监听器可能已移除投影；
-      // 这里再幂等移除，避免反向时序下把已发送消息重新留在队列。
       setQueuedMessages((prev) => removeQueuedMessage(prev, message.id))
       return
     }
@@ -1072,10 +1100,11 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
     currentWorkspaceId,
     hasAvailableModel,
     permissionMode,
+    removeLiveUserMessage,
     sessionId,
     setAgentStreamErrors,
     setQueuedMessages,
-    setSteeringMessages,
+    store,
   ])
 
   // 消息首次加载状态直接由同步缓存决定；缓存命中时首个 render 就显示历史，IPC 只做后台校准。
@@ -2072,8 +2101,6 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
       const quotedSelection = consumeQuotedSelection()
       if (pendingFilesSnapshot.length > 0) {
         preparingSteeringAttachmentsRef.current = true
-        const preview = createAgentQueuedMessage(effectiveText || '正在准备附件…', id, createdAt)
-        setSteeringMessages((items) => [...items, { message: preview, target: expectedRun, status: 'sending' }])
         try {
           attachmentContext = await preparePendingFilesForSend(pendingFilesSnapshot, additionalDirectoriesForRun)
         } catch (error) {
@@ -2082,7 +2109,6 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
           preparingSteeringAttachmentsRef.current = false
         }
         if (!attachmentContext) {
-          setSteeringMessages((items) => removeSteeringProjection(items, id))
           if (quotedSelection) setQuotedSelectionMap((prev) => prev.has(sessionId) ? prev : new Map(prev).set(sessionId, quotedSelection))
           return
         }
@@ -2104,9 +2130,21 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
         map.delete(sessionId)
         return map
       })
-      void sendPlainTextAgentMessage(message, 'steer', expectedRun).catch((error) => {
-        console.error('[AgentView] 引导未确认:', error)
-        setSteeringMessages((items) => advanceSteeringProjection(items, id, 'unconfirmed'))
+      sendPlainTextAgentMessage(message, 'steer', expectedRun).catch((error) => {
+        console.error('[AgentView] 运行中发送失败:', error)
+        const currentDraft = richTextInputRef.current?.getMarkdown().trim()
+          || store.get(agentSessionDraftsAtom).get(sessionId)?.trim()
+        if (currentDraft) {
+          toast.error('消息发送失败', { description: getErrorMessage(error) })
+          return
+        }
+        setInputContent(message.text)
+        setInputHtmlContent('')
+        restoreQueuedAttachmentsToPending(message.attachments)
+        if (message.quotedSelection) {
+          setQuotedSelectionMap((prev) => new Map(prev).set(sessionId, message.quotedSelection!))
+        }
+        toast.error('消息发送失败，已恢复到输入框', { description: getErrorMessage(error) })
       })
       return
     }
@@ -2352,7 +2390,7 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
         return map
       })
     })
-  }, [createBaseAdditionalDirectories, preparePendingFilesForSend, restoreQueuedAttachmentsToPending, sessionId, agentChannelId, agentModelId, agentChannelProvider, currentWorkspaceId, streaming, backgroundWaiting, suggestion, hasAvailableModel, store, consumeQuotedSelection, setStreamingStates, setAgentStreamErrors, setPromptSuggestions, setInputContent, setLiveMessagesMap, setDraftSessionIds, setAgentSessions, permissionMode, messagesLoaded, setQueuedMessages, setQuotedSelectionMap, sendPlainTextAgentMessage, setSteeringMessages, agentFollowUpMode, setInputHtmlContent, isLegacyTranscript, isStopping])
+  }, [createBaseAdditionalDirectories, preparePendingFilesForSend, restoreQueuedAttachmentsToPending, sessionId, agentChannelId, agentModelId, agentChannelProvider, currentWorkspaceId, streaming, backgroundWaiting, suggestion, hasAvailableModel, store, consumeQuotedSelection, setStreamingStates, setAgentStreamErrors, setPromptSuggestions, setInputContent, setLiveMessagesMap, setDraftSessionIds, setAgentSessions, permissionMode, messagesLoaded, setQueuedMessages, setQuotedSelectionMap, sendPlainTextAgentMessage, agentFollowUpMode, setInputHtmlContent, isLegacyTranscript, isStopping])
 
   /** 停止生成。异常流未发出终态时，允许再次下发幂等的 abort 请求。 */
   const handleStop = React.useCallback((): void => {
@@ -2740,12 +2778,9 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
         }
         setQueuedMessages((prev) => removeQueuedMessage(prev, messageId))
         return sendPlainTextAgentMessage(message, streaming ? 'steer' : 'now', expectedRun).catch((error) => {
-          console.error('[AgentView] 队列消息发送未确认:', error)
-          if (streaming) setSteeringMessages((items) => advanceSteeringProjection(items, message.id, 'unconfirmed'))
-          else {
-            toast.error('队列消息发送失败', { description: String(error) })
-            setQueuedMessages((prev) => restoreQueuedMessageToFront(prev, message))
-          }
+          console.error('[AgentView] 队列消息发送失败:', error)
+          toast.error('队列消息发送失败', { description: String(error) })
+          setQueuedMessages((prev) => restoreQueuedMessageToFront(prev, message))
         })
       })
       .catch((error) => {
@@ -2756,20 +2791,7 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
         sendingQueuedMessageIdsRef.current.delete(messageId)
         queuedSendInFlightRef.current = false
       })
-  }, [canSendQueuedNow, queuedMessages, sendPlainTextAgentMessage, sessionId, setQueuedMessages, setSteeringMessages, store, streaming])
-
-  const handleRecoverSteeringMessage = React.useCallback((message: AgentQueuedMessage): void => {
-    if (richTextInputRef.current?.getMarkdown().trim() || store.get(agentSessionDraftsAtom).get(sessionId)?.trim()) {
-      toast.info('请先发送或清空当前草稿，再取回消息')
-      return
-    }
-    setInputContent(message.text)
-    setInputHtmlContent('')
-    restoreQueuedAttachmentsToPending(message.attachments)
-    const quote = message.quotedSelection
-    if (quote) setQuotedSelectionMap((prev) => new Map(prev).set(sessionId, quote))
-    setSteeringMessages((items) => removeSteeringProjection(items, message.id))
-  }, [restoreQueuedAttachmentsToPending, sessionId, setInputContent, setInputHtmlContent, setQuotedSelectionMap, setSteeringMessages, store])
+  }, [canSendQueuedNow, queuedMessages, sendPlainTextAgentMessage, sessionId, setQueuedMessages, store, streaming])
 
   const handleRecallQueuedMessage = React.useCallback((messageId: string): void => {
     const message = queuedMessages.find((item) => item.id === messageId)
@@ -2980,7 +3002,7 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
         void handleSend(latestContent, true)
       }}
       onMouseDown={(event) => { if (event.button === 0) event.preventDefault() }}
-      aria-label={streaming ? (agentFollowUpMode === 'steer' ? '引导当前执行' : '加入发送队列') : '发送消息'}
+      aria-label={streaming ? (agentFollowUpMode === 'steer' ? '发送并打断当前回答' : '加入发送队列') : '发送消息'}
       disabled={!canSend}
     >
       <CornerDownLeft className="size-[22px]" />
@@ -3067,7 +3089,6 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
           sessionPath={sessionPath}
           attachedDirs={allAttachedDirs}
           stoppedByUser={stoppedByUser}
-          onRecoverSteeringMessage={handleRecoverSteeringMessage}
           onRetry={handleRetry}
           onRetryInNewSession={handleRetryInNewSession}
           onRelinkProjectRoot={handleRelinkProjectRoot}

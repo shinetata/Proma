@@ -612,7 +612,7 @@ export class AgentOrchestrator {
       if (m.type === 'user') {
         const content = (m as { message?: { content?: Array<{ type: string }> } }).message?.content
         const hasToolResult = Array.isArray(content) && content.some((b) => b.type === 'tool_result')
-        if (!hasToolResult) return false
+        if (!hasToolResult && !(m as { _promaSteered?: boolean })._promaSteered) return false
       }
       return true
     })
@@ -2397,9 +2397,6 @@ export class AgentOrchestrator {
       enrichedText = `${referencedPlanningBlock}\n\n${enrichedText}`
     }
 
-    if (opts?.steering) {
-      enrichedText = `这是用户在执行中的引导。若新指令改变了正在做的事，并且已经建立可见任务，先更新相关任务进度，再继续。\n\n${enrichedText}`
-    }
     const uuid = presetUuid || randomUUID()
 
     // 同一个客户端消息在一次运行中只能进入 Pi 一次。
@@ -2420,7 +2417,7 @@ export class AgentOrchestrator {
 
     try {
       await this.adapter.sendQueuedMessage(sessionId, sdkMessage, {
-        ...(opts?.interrupt ? { interrupt: true } : {}),
+        ...(opts?.interrupt || opts?.steering ? { interrupt: true } : {}),
         ...(mentionedSkills?.length ? { skillMentions: mentionedSkills } : {}),
         ...(opts?.steering ? { steeringMessage: {
           type: 'user', uuid, parent_tool_use_id: null, _promaSteered: true,
@@ -2428,7 +2425,8 @@ export class AgentOrchestrator {
           ...(userVaultContext ? { _vaultFocus: { displayName: userVaultContext.displayName, rootPath: userVaultContext.rootPath, focus: userVaultContext.focus } } : {}),
         } } : {}),
       })
-      // 引导在 Pi 消费时进入主流，保证 transcript 顺序与模型所见一致。
+      // 引导消息由适配器在中断旧输出后、启动新请求前推入同一条流，
+      // 这样实时顺序和最终落盘都保持「上一段输出 → 用户新消息 → 新回答」。
       if (opts?.steering) return uuid
       console.log(`[Agent 编排] 追加消息已注入: sessionId=${sessionId}, uuid=${uuid}, interrupt=${!!opts?.interrupt}`)
 

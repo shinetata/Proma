@@ -39,8 +39,6 @@ import { hasLiveFinalOutput } from './scroll-follow'
 import { AgentBrowserLinkProvider } from '@/components/browser/AgentBrowserLinkProvider'
 import { AgentHistorySelectionLayer } from './AgentHistorySelectionLayer'
 import { TaskProgressOverlay } from './TaskProgressOverlay'
-import { AgentSteeringMessages } from './AgentSteeringMessages'
-import type { AgentQueuedMessage } from '@/lib/agent-message-queue'
 import { createMessageGroupRenderCache, groupMessagesForRendering } from './message-group-rendering'
 import type { AgentEventUsage, SDKAssistantMessage, SDKMessage, SDKSystemMessage, SDKTextBlock, SDKThinkingBlock } from '@proma/shared'
 import { getSDKCompactStatus } from '@proma/shared'
@@ -242,7 +240,6 @@ interface AgentMessagesProps {
   attachedDirs?: string[]
   /** 最后一轮是否被用户中断 */
   stoppedByUser?: boolean
-  onRecoverSteeringMessage?: (message: AgentQueuedMessage) => void
   onRetry?: () => void
   onRetryInNewSession?: () => void
   onRelinkProjectRoot?: () => void
@@ -757,7 +754,6 @@ export const AgentMessages = React.memo(function AgentMessages({
   sessionPath,
   attachedDirs,
   stoppedByUser,
-  onRecoverSteeringMessage,
   onRetry,
   onRetryInNewSession,
   onRelinkProjectRoot,
@@ -1147,7 +1143,6 @@ export const AgentMessages = React.memo(function AgentMessages({
 
             </>
           )}
-          <AgentSteeringMessages sessionId={sessionId} onRecover={onRecoverSteeringMessage} />
         </ConversationContent>
         <ScrollMinimap items={minimapItems} searchMessages={searchMessages} />
         <TaskProgressOverlay

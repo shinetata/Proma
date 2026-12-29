@@ -690,7 +690,7 @@ export async function submitOrEnqueueAgentMessage(
         userMessage: input.userMessage,
         rawUserMessage: input.rawUserMessage,
         uuid: input.queueMessageId,
-        interrupt: !steering && input.interrupt,
+        interrupt: steering ? true : input.interrupt,
         steering,
         mentionedSkills: input.mentionedSkills,
         mentionedMcpServers: input.mentionedMcpServers,

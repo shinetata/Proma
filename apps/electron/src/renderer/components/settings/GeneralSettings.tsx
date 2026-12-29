@@ -365,7 +365,7 @@ export function GeneralSettings(): React.ReactElement {
           </SettingsRow>
           <SettingsRow
             label="运行中发送"
-            description={`引导当前执行，或等本轮结束后再发送。${isMac ? '⇧⌘Enter' : 'Ctrl+Shift+Enter'} 可对单条消息反转。`}
+            description={`立即打断当前回答并发送新消息，或等本轮结束后再发送。${isMac ? '⇧⌘Enter' : 'Ctrl+Shift+Enter'} 可对单条消息反转。`}
           >
             <Select value={agentFollowUpMode} onValueChange={handleFollowUpModeChange} disabled={savingFollowUpMode}>
               <SelectTrigger className="w-[100px]" aria-label="运行中发送">

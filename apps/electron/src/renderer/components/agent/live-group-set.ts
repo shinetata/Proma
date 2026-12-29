@@ -39,7 +39,8 @@ export function buildLiveGroupSet({
   // 这时压缩前的 assistant 消息仍属于当前运行的 liveMessages；若仍标为 live，
   // 它的步骤组行会一直保持展开。以最近压缩状态为边界，仅让
   // 压缩后新产生的消息驱动 live UI，前一段随即进入完成态并自动折叠。
-  // 引导被消费也会开启下一段 assistant 输出；旧段不是停止的 run，也不继续显示运行中。
+  // 运行中发送的新消息被服务端确认（_promaSteered）后开启下一段 assistant 输出；
+  // 此前的回答已经定稿，不再继续显示运行中。乐观回显本身不设边界，避免定稿前闪变。
   const latestSegmentBoundaryIndex = activeLiveMessages.findLastIndex((message) => (
     (message.type === 'system' && getSDKCompactStatus(message as SDKSystemMessage) != null)
     || (message.type === 'user' && message._promaSteered === true)

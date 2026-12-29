@@ -20,9 +20,9 @@ export interface SDKUserMessageInput {
 
 /** 队列消息注入选项 */
 export interface SendQueuedMessageOptions {
-  /** 先取消当前 turn，再把消息作为新一轮用户输入发送 */
+  /** 立即中断当前生成，再把消息作为同一条流中的新用户输入发送 */
   interrupt?: boolean
-  /** Pi 实际消费时通过既有 SDK 流发布的正式用户消息。 */
+  /** 中断完成后发布到 SDK 流的用户消息（运行中发送的即时转录）。 */
   steeringMessage?: SDKUserMessage & { _createdAt: number; _vaultFocus?: VaultFocusAttribution }
   /** 当前用户输入显式引用的 Skill name（兼容历史 slug 已在编排层归一化） */
   skillMentions?: string[]

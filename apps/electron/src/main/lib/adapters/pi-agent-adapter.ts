@@ -265,8 +265,6 @@ interface ActivePiSession {
   abortRequested: boolean
   interrupting: boolean
   pendingInterruptPrompts: PendingInterruptPrompt[]
-  steeringMessages: WeakMap<object, SDKUserMessage>
-  acceptingSteering: boolean
   interruptAbortPromise?: Promise<void>
   readySettled: boolean
   disposed: boolean
@@ -279,6 +277,9 @@ interface ActivePiSession {
 interface PendingInterruptPrompt {
   content: string
   skillActivationId?: number
+  /** 中断完成后随同一条流发布的用户消息（用于运行中引导的即时转录）。 */
+  userMessage?: SDKUserMessage
+  skillActivations?: SkillActivation[]
   resolveAccepted: () => void
   rejectAccepted: (error: unknown) => void
 }
@@ -491,8 +492,6 @@ function createActivePiSession(): ActivePiSession {
     abortRequested: false,
     interrupting: false,
     pendingInterruptPrompts: [],
-    steeringMessages: new WeakMap(),
-    acceptingSteering: false,
     pendingSkillActivations: new PendingPromptSkillActivationTracker(),
     readySettled: false,
     disposed: false,
@@ -2043,16 +2042,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
       unsubscribe = session.subscribe((event: AgentSessionEvent) => {
         try {
           switch (event.type) {
-            case 'agent_start':
-              active.acceptingSteering = true
-              break
             case 'message_start': {
-              const steeringMessage = active.steeringMessages.get(event.message)
-              if (steeringMessage) {
-                active.steeringMessages.delete(event.message)
-                queue.push(steeringMessage)
-                break
-              }
               const prompt = getPiUserMessageText(event.message)
               if (!prompt) break
               const pending = active.pendingSkillActivations.consume(prompt)
@@ -2094,10 +2084,22 @@ export class PiAgentAdapter implements AgentProviderAdapter {
                 }
               }
               if (active.interrupting && isAbortedAssistantMessage(event.message)) {
-                const converted = convertPiMessage(event.message, session.sessionId, input.model, {
+                // 运行中被新指令打断的片段保留为正常可见文本，不标记为失败/未完成；
+                // 它只是上一段回答停在这里，紧接着由用户消息开启新的请求。
+                const interruptedPartial = {
+                  ...(event.message as AssistantMessage),
+                  stopReason: 'stop' as const,
+                  errorMessage: undefined,
+                }
+                const converted = convertPiMessage(interruptedPartial, session.sessionId, input.model, {
                   uuid: assistantUuidFor(),
                 })
-                if (converted?.type === 'assistant') queue.push(converted)
+                const convertedContent = converted?.type === 'assistant'
+                  ? (converted as { message?: { content?: unknown[] } }).message?.content
+                  : undefined
+                if (converted?.type === 'assistant' && Array.isArray(convertedContent) && convertedContent.length > 0) {
+                  queue.push(converted)
+                }
                 resetAssistantStream()
                 break
               }
@@ -2164,7 +2166,6 @@ export class PiAgentAdapter implements AgentProviderAdapter {
               break
             }
             case 'agent_end':
-              active.acceptingSteering = false
               completedAgentTurnPendingCompaction = false
               if (active.abortRequested || (active.interrupting && active.pendingInterruptPrompts.length > 0)) {
                 // 用户停止或插入新 prompt 时，当前 loop 的错误与 result 都不得泄漏到下一轮。
@@ -2378,6 +2379,16 @@ export class PiAgentAdapter implements AgentProviderAdapter {
                 return
               }
               currentInterrupt?.resolveAccepted()
+              if (currentInterrupt?.userMessage) {
+                // 旧输出已经中断完成，此时发布用户消息；随后才开始新请求，
+                // 流内顺序与最终 transcript 一致。
+                queue.push({
+                  ...currentInterrupt.userMessage,
+                  ...(currentInterrupt.skillActivations?.length
+                    ? { skill_activations: currentInterrupt.skillActivations }
+                    : {}),
+                } as unknown as SDKMessage)
+              }
               await session.prompt(prompt, { source: 'rpc' })
               persistPiEntryBindings()
               if (compactContextRequested) {
@@ -2492,23 +2503,6 @@ export class PiAgentAdapter implements AgentProviderAdapter {
       )
       : { content: message.message.content, activations: [] }
     const content = preparedPrompt.content
-    if (options?.steeringMessage) {
-      if (active.abortRequested) throw createAbortError()
-      if (active.disposed || !active.acceptingSteering || !session.isStreaming) {
-        throw new Error('当前会话没有正在运行的 Agent')
-      }
-      if (active.runtimeGuard?.shouldStopBeforeNextTurn()) throw new Error('Agent 已达到运行限制，无法继续引导')
-      // Proma 已完成显式 Skill 与上下文处理。Pi Agent 公共 steer API 保留
-      // user 对象身份：连续发送相同文案也能精确关联 UUID，不把展示文本发给模型。
-      const queued = { role: 'user' as const, content: [{ type: 'text' as const, text: content }], timestamp: Date.now() }
-      active.steeringMessages.set(queued, {
-        ...options.steeringMessage,
-        ...(preparedPrompt.activations.length ? { skill_activations: preparedPrompt.activations } : {}),
-      })
-      session.agent.steer(queued)
-      options.onAccepted?.()
-      return
-    }
     const skillActivationId = registerPromptSkillActivations(
       active,
       content,
@@ -2526,6 +2520,8 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         active.pendingInterruptPrompts.push({
           content,
           skillActivationId,
+          ...(options.steeringMessage ? { userMessage: options.steeringMessage } : {}),
+          ...(options.steeringMessage && preparedPrompt.activations.length ? { skillActivations: preparedPrompt.activations } : {}),
           resolveAccepted: resolve,
           rejectAccepted: reject,
         })

@@ -288,7 +288,7 @@ export interface SDKUserMessage {
   isReplay?: boolean
   /** SDK 合成的消息（如 Skill 展开 prompt），非人类用户输入 */
   isSynthetic?: boolean
-  /** Pi 已消费的运行中引导；不代表此前的 run 被停止。 */
+  /** 运行中发送并中断旧输出的用户消息；随同一条流持久化与展示。 */
   _promaSteered?: true
   /** Skills successfully loaded for this specific user input. */
   skill_activations?: SkillActivation[]
@@ -1566,7 +1566,7 @@ export interface AgentSubmitOrEnqueueInput extends AgentDeferredQueueMessageInpu
 }
 
 export interface AgentSubmitOrEnqueueResult {
-  /** steering：已进入 Pi 引导队列，待下一请求消费；injected：兼容旧注入。 */
+  /** steering：已中断当前生成并进入新请求；injected：兼容旧注入。 */
   disposition: 'steering' | 'injected' | 'started' | 'queued'
 }
 

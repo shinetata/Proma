@@ -4,44 +4,52 @@ import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
 
 const prompt = (text: string) => ({ role: 'user' as const, content: [{ type: 'text' as const, text }], timestamp: Date.now() })
 
-test('Pi 先接纳引导，待当前流结束后按对象身份区分同文案消息', async () => {
-  let release!: () => void
-  let notifyStarted!: () => void
-  const hold = new Promise<void>((resolve) => { release = resolve })
-  const started = new Promise<void>((resolve) => { notifyStarted = resolve })
-  const deliveries: string[] = []
-  const requests: string[] = []
-  const first = prompt('同一条引导')
-  const second = prompt('同一条引导')
-  const tracking = new WeakMap([[first, 'first'], [second, 'second']])
+function assistant(model: { api: string; provider: string; id: string }, stopReason: 'stop' | 'aborted', text: string) {
+  return {
+    role: 'assistant' as const,
+    api: model.api as never,
+    provider: model.provider,
+    model: model.id,
+    stopReason,
+    content: [{ type: 'text' as const, text }],
+    timestamp: Date.now(),
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+  }
+}
 
-  const agent = new Agent({ streamFn(model, context) {
+test('运行中发送中断当前流后立即以新指令发起下一请求', async () => {
+  let notifyStarted!: () => void
+  const started = new Promise<void>((resolve) => { notifyStarted = resolve })
+  const requests: string[] = []
+  const finishReasons: string[] = []
+  const agent = new Agent({ streamFn(model, context, options) {
     requests.push(JSON.stringify(context.messages))
     const stream = createAssistantMessageEventStream()
-    const finish = () => stream.push({ type: 'done', reason: 'stop', message: {
-      role: 'assistant', api: model.api, provider: model.provider, model: model.id, stopReason: 'stop',
-      content: [{ type: 'text', text: '本地模拟输出' }], timestamp: Date.now(),
-      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-    } })
-    if (requests.length === 1) { notifyStarted(); void hold.then(finish) }
-    else queueMicrotask(finish)
+    if (requests.length === 1) {
+      notifyStarted()
+      options?.signal?.addEventListener('abort', () => {
+        stream.push({ type: 'error', reason: 'aborted', error: assistant(model, 'aborted', '旧回答写到一半') })
+      }, { once: true })
+    } else {
+      queueMicrotask(() => stream.push({ type: 'done', reason: 'stop', message: assistant(model, 'stop', '已按新指令处理') }))
+    }
     return stream
   } })
-  const unsubscribe = agent.subscribe((event) => {
-    if (event.type !== 'message_start' || event.message.role !== 'user') return
-    const id = tracking.get(event.message as ReturnType<typeof prompt>)
-    if (id) deliveries.push(id)
+  agent.subscribe((event) => {
+    if (event.type === 'message_end' && event.message.role === 'assistant') {
+      finishReasons.push(String((event.message as { stopReason?: string }).stopReason))
+    }
   })
+
   const running = agent.prompt(prompt('原任务'))
   await started
-  agent.steer(first)
-  agent.steer(second)
-  expect(deliveries).toEqual([])
-  expect(requests).toHaveLength(1)
-  release()
+  agent.abort()
   await running
-  unsubscribe()
-  expect(deliveries).toEqual(['first', 'second'])
-  expect(requests[1]).toContain('同一条引导')
+
+  await agent.prompt(prompt('改成另一个任务'))
+
+  expect(finishReasons[0]).toBe('aborted')
+  expect(requests).toHaveLength(2)
+  expect(requests[1]).toContain('改成另一个任务')
 })

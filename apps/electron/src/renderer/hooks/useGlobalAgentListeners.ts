@@ -98,8 +98,6 @@ import { rememberStopGenerationTarget } from '@/lib/stop-generation-target'
 import { doesWorkspaceChangeAffectPreview } from '@/components/diff/preview-open-path'
 import { removeQueuedMessage, createQueuedAgentStreamState, createAgentQueuedMessage } from '@/lib/agent-message-queue'
 import { createAgentStreamEventBatcher } from '@/lib/agent-stream-event-batcher'
-import { agentSteeringMessagesAtomFamily } from '@/atoms/agent-steering'
-import { removeSteeringProjection, settleSteeringRun } from '@/lib/agent-steering'
 import { getChangedWorkspaceComponentFromSdkMessage, shouldRevealChangedWorkspaceComponentImmediately } from '@/lib/agent-component-activation'
 import {
   isSameOrNewerRun,
@@ -617,8 +615,6 @@ export function useGlobalAgentListeners(): void {
           return map
         })
         if (acceptedRunStart) promoteDelegatedSessionForRunStart(status.sessionId, status.startedAt)
-        // 引导刚好遇上上一轮收尾时可能转为普通发送，启动事件也替换同 UUID 投影。
-        store.set(agentSteeringMessagesAtomFamily(status.sessionId), (items) => removeSteeringProjection(items, status.messageId))
         store.set(agentSessionMessageQueueAtom, (prev) => {
           const current = prev.get(status.sessionId) ?? []
           const next = removeQueuedMessage(current, status.messageId)
@@ -631,7 +627,17 @@ export function useGlobalAgentListeners(): void {
         store.set(liveMessagesMapAtom, (prev) => {
           const current = prev.get(status.sessionId) ?? []
           const uuid = status.messageId
-          if (current.some((message) => (message as unknown as { uuid?: string }).uuid === uuid)) return prev
+          const existingIndex = current.findIndex((message) => (message as unknown as { uuid?: string }).uuid === uuid)
+          if (existingIndex >= 0) {
+            // 运行中消息回退成新 run 启动时，复用已有的乐观回显并把它归属到新 run。
+            const existing = current[existingIndex] as unknown as Record<string, unknown>
+            if (existing._promaLiveRunStartedAt === status.startedAt) return prev
+            const next = [...current]
+            next[existingIndex] = { ...existing, _createdAt: status.startedAt, _promaLiveRunStartedAt: status.startedAt } as unknown as SDKMessage
+            const map = new Map(prev)
+            map.set(status.sessionId, next)
+            return map
+          }
           const optimisticMessage: SDKMessage = {
             type: "user",
             uuid,
@@ -1273,11 +1279,6 @@ export function useGlobalAgentListeners(): void {
             }
           }
 
-          if (payload.message.type === 'user' && payload.message._promaSteered && typeof msgRecord.uuid === 'string') {
-            const messageId = msgRecord.uuid
-            store.set(agentSteeringMessagesAtomFamily(sessionId), (items) => removeSteeringProjection(items, messageId))
-          }
-
           // prompt_suggestion 不是对话转录消息，不能进入 liveMessages（会被错误渲染到最后一条助手消息中）
           // 它通过下方 legacyEvents 分支写入 agentPromptSuggestionsAtom，显示在输入框上方
           if (msgRecord.type === 'prompt_suggestion') {
@@ -1334,6 +1335,19 @@ export function useGlobalAgentListeners(): void {
                   const existingIsPartial = existing._partial === true
 
                   if (incomingIsPartial || existingIsPartial) {
+                    const next = [...current]
+                    next[existingIndex] = payload.message
+                    map.set(sessionId, next)
+                    return map
+                  }
+
+                  // 运行中发送的乐观用户气泡被服务端随流确认，补上引导标记以切换 live 段。
+                  if (
+                    msgRecord.type === 'user'
+                    && msgRecord._promaSteered === true
+                    && existing.type === 'user'
+                    && existing._promaSteered !== true
+                  ) {
                     const next = [...current]
                     next[existingIndex] = payload.message
                     map.set(sessionId, next)
@@ -1585,9 +1599,6 @@ export function useGlobalAgentListeners(): void {
         // 不发"任务已完成"通知（任务并未真正完成）、不清后台任务列表、不重载消息——
         // 等后台任务完成时 Agent 会自动唤醒续轮。
         const backgroundTasksPending = data.backgroundTasksPending === true
-        if (!backgroundTasksPending) {
-          store.set(agentSteeringMessagesAtomFamily(data.sessionId), (items) => settleSteeringRun(items, data))
-        }
         if (!backgroundTasksPending && (data.runGeneration != null || data.startedAt != null)) {
           const terminalRun = { startedAt: data.startedAt, runGeneration: data.runGeneration }
           const previousTerminalRun = latestTerminalRun.get(data.sessionId)
