@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
 import { getAttachedDirectoryStateKey } from '@/components/file-browser/file-browser-roots'
+import { shouldResetSessionWorkbenchState, isSessionWorkbenchRootVisible } from '@/components/file-browser/file-browser-load-state'
 import { useFileTreeExpanded } from '@/components/file-browser/use-file-tree-expanded'
 import { useAttachedDirectoryChildren } from '@/components/file-browser/use-attached-directory-children'
 import { productivityToolsAtom } from '@/atoms/ui-preferences'
@@ -821,9 +822,16 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
   // 文件树只有一棵：项目根 + 会话工作台，不再提供「会话文件 / 项目文件」来源切换。
   // 会话工作台是隐式来源：没有项目根，或工作台里确实有内容时才出现，避免空目录噪音。
   const [sessionWorkbenchHasEntries, setSessionWorkbenchHasEntries] = React.useState(false)
+  // watcher 刷新（filesVersion 变化）不能先把判定清零：那会让会话工作台根从文件树里消失一帧，
+  // 根目录集合、展开状态和滚动位置全部重来，表现为整个 Files 面板闪烁。
+  // 只有会话或路径真正切换时才丢弃旧判定，同一会话的刷新等新结果返回后直接覆盖。
+  const sessionWorkbenchKey = `${sessionId}\u0000${sessionPath ?? ''}`
+  const sessionWorkbenchKeyRef = React.useRef<string | null>(null)
   React.useEffect(() => {
     let disposed = false
-    setSessionWorkbenchHasEntries(false)
+    const isSessionSwitch = shouldResetSessionWorkbenchState(sessionWorkbenchKeyRef.current, sessionWorkbenchKey)
+    sessionWorkbenchKeyRef.current = sessionWorkbenchKey
+    if (isSessionSwitch) setSessionWorkbenchHasEntries(false)
     if (!sessionPath) return
     window.electronAPI.listDirectory(sessionPath, { sessionId })
       .then((entries) => {
@@ -835,9 +843,9 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
     return () => {
       disposed = true
     }
-  }, [sessionPath, sessionId, filesVersion])
+  }, [sessionPath, sessionId, filesVersion, sessionWorkbenchKey])
   const showProjectFileRoot = Boolean(workspaceFilesPath) && !isProjectRootUnavailable
-  const showSessionFileRoot = Boolean(sessionPath) && (!showProjectFileRoot || sessionWorkbenchHasEntries)
+  const showSessionFileRoot = isSessionWorkbenchRootVisible(sessionPath, showProjectFileRoot, sessionWorkbenchHasEntries)
   // 只有两个根同时出现时，才用 badge 区分会话文件，单根时不需要。
   const showSessionFileBadge = showProjectFileRoot && showSessionFileRoot
   const fileTreeRoots = React.useMemo(

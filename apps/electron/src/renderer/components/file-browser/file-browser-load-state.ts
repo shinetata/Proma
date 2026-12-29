@@ -38,3 +38,29 @@ export function shouldShowFileBrowserEmptyState({
     && entryCount === 0
     && loadedRootsKey === currentRootsKey
 }
+
+/**
+ * 会话工作台根是否出现在文件树里。
+ *
+ * 判定沿用上一次结果，只有根目录集合真正变化时才改变可见性。
+ */
+export function isSessionWorkbenchRootVisible(
+  sessionPath: string | null | undefined,
+  showProjectFileRoot: boolean,
+  hasEntries: boolean,
+): boolean {
+  return Boolean(sessionPath) && (!showProjectFileRoot || hasEntries)
+}
+
+/**
+ * watcher 刷新（同一会话内的 filesVersion 递增）只更新判定值，
+ * 不能先把判定清零再等结果返回，否则会话工作台根会消失一帧，
+ * 根目录签名、展开状态与滚动位置全部重来，表现为 Files 面板闪烁。
+ * 只有会话或工作台路径真正切换时才重置。
+ */
+export function shouldResetSessionWorkbenchState(
+  previousSessionKey: string | null,
+  nextSessionKey: string,
+): boolean {
+  return previousSessionKey !== nextSessionKey
+}
