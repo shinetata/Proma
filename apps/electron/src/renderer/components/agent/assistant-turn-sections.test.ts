@@ -134,6 +134,29 @@ describe('buildAssistantTurnSections', () => {
     })
     expect(failing.failed).toBe(true)
   })
+
+  test('given 运行中发送打断的片段 when 分区 then 全部留在过程区且不按失败处理', () => {
+    const messages: SDKMessage[] = [assistantText('被打断时写到一半的分析'), successResult()]
+    const sections = buildAssistantTurnSections(toSourceBlocks(messages), {
+      messages: messages.filter((m): m is SDKAssistantMessage => m.type === 'assistant'),
+      result: findTrailingResult(messages),
+      steeredInterrupted: true,
+    })
+    expect(sections.failed).toBe(false)
+    expect(sections.outputState).toBe('none')
+    expect(sections.items.every((section) => !(section.type === 'block' && section.output))).toBe(true)
+  })
+
+  test('given 只有思考且被运行中发送打断 when 分区 then 不提升思考为正文', () => {
+    const messages: SDKMessage[] = [assistantThinking('大段思考过程', 'stop'), successResult()]
+    const sections = buildAssistantTurnSections(toSourceBlocks(messages), {
+      messages: messages.filter((m): m is SDKAssistantMessage => m.type === 'assistant'),
+      result: findTrailingResult(messages),
+      steeredInterrupted: true,
+    })
+    expect(sections.outputState).toBe('none')
+    expect(sections.items.some((section) => section.type === 'block' && section.promotedFromThinking)).toBe(false)
+  })
 })
 
 // ===== 正文 / 过程拆分 =====

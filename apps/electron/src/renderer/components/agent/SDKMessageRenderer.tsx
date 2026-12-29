@@ -410,11 +410,13 @@ export interface AssistantTurnRendererProps {
    * undefined = 未被打断；null = 被打断但时间未知。
    */
   interruptedAt?: number | null
+  /** 运行中发送的新消息紧随其后：本段是停在半途的过程片段，全部折叠进过程区。 */
+  steeredInterrupted?: boolean
   /** 用户在前端选择的模型 ID（优先用于显示名称） */
   sessionModelId?: string
 }
 
-export function AssistantTurnRenderer({ turn, allMessages, basePath, onFork, onRewind, onCreateTodo, onRetry, onRetryInNewSession, onCompact, onRelinkProjectRoot, onRestoreProjectRoot, isStreaming, stoppedByUser, interruptedAt }: AssistantTurnRendererProps): React.ReactElement | null {
+export function AssistantTurnRenderer({ turn, allMessages, basePath, onFork, onRewind, onCreateTodo, onRetry, onRetryInNewSession, onCompact, onRelinkProjectRoot, onRestoreProjectRoot, isStreaming, stoppedByUser, interruptedAt, steeredInterrupted }: AssistantTurnRendererProps): React.ReactElement | null {
   // 收集所有 assistant 消息的内容块，保留 parent_tool_use_id 关联
   interface EnrichedBlock {
     block: SDKContentBlock
@@ -500,6 +502,7 @@ export function AssistantTurnRenderer({ turn, allMessages, basePath, onFork, onR
     stoppedByUser: stoppedByUser || isInterrupted,
     result: findTrailingResult(turn.turnMessages),
     answeredQuestionToolIds,
+    steeredInterrupted,
   })
   const sectionItems = sections.items
   const lastSectionIndex = sectionItems.length - 1
@@ -687,7 +690,10 @@ export function AssistantTurnRenderer({ turn, allMessages, basePath, onFork, onR
 
   // 轮次结果状态与耗时文案
   const outcome: TurnOutcome = stoppedByUser || isInterrupted ? 'stopped' : sections.failed ? 'failed' : 'completed'
-  const { body: bodyEntries, process: processEntries } = splitTurnBodyAndProcess(sectionItems, answeredQuestionToolIds.size > 0)
+  // 被运行中消息打断的片段全部进过程区折叠，不作为本轮正文展开。
+  const { body: bodyEntries, process: processEntries } = steeredInterrupted
+    ? { body: [], process: listEntries }
+    : splitTurnBodyAndProcess(sectionItems, answeredQuestionToolIds.size > 0)
   const stepsTotal = sectionItems.reduce((count, section) => count + (section.type === 'activity' ? section.items.length : 0), 0)
   const hasOutputSections = firstOutputSectionIndex >= 0
   const summaryExpandKey = `${turnKey}:process`
@@ -854,6 +860,22 @@ export function AssistantTurnRenderer({ turn, allMessages, basePath, onFork, onR
  * 紧挨在它前面的助手轮次视为「已停止」。这里基于完整分组列表建立
  * 「被打断的轮次 → 插队消息时间」映射（消息无 _createdAt 时记为 null）。
  */
+/**
+ * 运行中发送的新消息紧随其后的助手轮次：它被新指令停在半途，
+ * 只是过程片段，渲染层全部折叠进过程区，不作为本轮正文展开。
+ */
+export function buildSteeredInterruptedTurnSet(groups: readonly MessageGroup[]): ReadonlySet<MessageGroup> {
+  const set = new Set<MessageGroup>()
+  for (let index = 0; index < groups.length - 1; index++) {
+    const current = groups[index]
+    const next = groups[index + 1]
+    if (!current || current.type !== 'assistant-turn' || !next || next.type !== 'user') continue
+    if ((next.message as unknown as Record<string, unknown>)._promaSteered !== true) continue
+    set.add(current)
+  }
+  return set
+}
+
 export function buildInterruptedTurnMap(groups: readonly MessageGroup[]): Map<MessageGroup, number | null> {
   const map = new Map<MessageGroup, number | null>()
   for (let index = 0; index < groups.length - 1; index++) {
@@ -1604,6 +1626,8 @@ export interface MessageGroupRendererProps {
   stoppedByUser?: boolean
   /** 被新消息打断的时间；undefined = 未被打断，null = 被打断但时间未知 */
   interruptedAt?: number | null
+  /** 运行中发送的新消息紧随其后：本段是停在半途的过程片段，全部折叠进过程区。 */
+  steeredInterrupted?: boolean
   /** 用户在前端选择的模型 ID（优先用于显示名称） */
   sessionModelId?: string
 }
@@ -1654,7 +1678,7 @@ export function getGroupId(group: MessageGroup): string {
 
 // getGroupPreview 已迁移至 @proma/session-core（本文件从该包 import 并 re-export）
 
-export const MessageGroupRenderer = React.memo(function MessageGroupRenderer({ group, allMessages, basePath, onFork, onRewind, onAgentHistoryQuoteClick, onCreateTodo, onRetry, onRetryInNewSession, onCompact, onRelinkProjectRoot, onRestoreProjectRoot, historyTurn, isStreaming, stoppedByUser, interruptedAt, sessionModelId }: MessageGroupRendererProps): React.ReactElement | null {
+export const MessageGroupRenderer = React.memo(function MessageGroupRenderer({ group, allMessages, basePath, onFork, onRewind, onAgentHistoryQuoteClick, onCreateTodo, onRetry, onRetryInNewSession, onCompact, onRelinkProjectRoot, onRestoreProjectRoot, historyTurn, isStreaming, stoppedByUser, interruptedAt, steeredInterrupted, sessionModelId }: MessageGroupRendererProps): React.ReactElement | null {
   const groupId = getGroupId(group)
 
   if (group.type === 'user') {
@@ -1703,6 +1727,7 @@ export const MessageGroupRenderer = React.memo(function MessageGroupRenderer({ g
         isStreaming={isStreaming}
         stoppedByUser={stoppedByUser}
         interruptedAt={interruptedAt}
+        steeredInterrupted={steeredInterrupted}
         sessionModelId={sessionModelId}
       />
     </div>
@@ -1723,6 +1748,7 @@ export const MessageGroupRenderer = React.memo(function MessageGroupRenderer({ g
   && previous.isStreaming === next.isStreaming
   && previous.stoppedByUser === next.stoppedByUser
   && previous.interruptedAt === next.interruptedAt
+  && previous.steeredInterrupted === next.steeredInterrupted
   && previous.sessionModelId === next.sessionModelId
   && previous.externalMetadataSignature === next.externalMetadataSignature
 ))

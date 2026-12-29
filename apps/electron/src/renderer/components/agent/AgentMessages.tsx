@@ -32,7 +32,7 @@ import {
   type SessionMessageSearch,
 } from '@/lib/session-message-search'
 import { toTranscript } from '@proma/session-core'
-import { groupIntoTurns, MessageGroupRenderer, getGroupId, getGroupPreview, extractUserText, buildInterruptedTurnMap, buildTaskProgressDataForTurn, type MessageGroup } from './SDKMessageRenderer'
+import { groupIntoTurns, MessageGroupRenderer, getGroupId, getGroupPreview, extractUserText, buildInterruptedTurnMap, buildSteeredInterruptedTurnSet, buildTaskProgressDataForTurn, type MessageGroup } from './SDKMessageRenderer'
 import { buildLiveGroupSet } from './live-group-set'
 import { ProcessExpandStateProvider, RunningStepPlaceholder, TurnProcessSummary } from './ProcessTimeline'
 import { hasLiveFinalOutput } from './scroll-follow'
@@ -484,6 +484,7 @@ const EMPTY_MESSAGE_GROUPS: MessageGroup[] = []
 /** 行组件的 props：在列表 props 之上追加由父组件计算好的中断映射 */
 type AgentTranscriptRowsProps = AgentTranscriptHistoryProps & {
   interruptedAtMap: ReadonlyMap<MessageGroup, number | null>
+  steeredInterruptedSet: ReadonlySet<MessageGroup>
 }
 
 /**
@@ -516,6 +517,7 @@ function areTranscriptRowsEqual(
     || previous.sessionPath !== next.sessionPath
     || previous.sessionModelId !== next.sessionModelId
     || previous.interruptedAtMap !== next.interruptedAtMap
+    || previous.steeredInterruptedSet !== next.steeredInterruptedSet
     || previous.streaming !== next.streaming
     || previous.stoppedByUser !== next.stoppedByUser
     || previous.onFork !== next.onFork
@@ -542,6 +544,7 @@ const AgentTranscriptRows = React.memo(function AgentTranscriptRows({
   sessionModelId,
   groupHistoryTurns,
   interruptedAtMap,
+  steeredInterruptedSet,
   streaming,
   stoppedByUser,
   onFork,
@@ -591,6 +594,7 @@ const AgentTranscriptRows = React.memo(function AgentTranscriptRows({
               isStreaming={isLive || undefined}
               stoppedByUser={isLastAssistantTurn || undefined}
               interruptedAt={interruptedAtMap.get(group)}
+              steeredInterrupted={steeredInterruptedSet.has(group) || undefined}
               sessionModelId={sessionModelId}
             />
           </div>
@@ -628,6 +632,7 @@ const AgentTranscriptHistory = React.forwardRef<AgentTranscriptHistoryHandle, Ag
   // 映射必须基于完整分组列表计算：历史行与实时行是两次 AgentTranscriptRows 调用，
   // 「被打断的轮次」和「插队用户消息」可能分属两边。
   const interruptedAtMap = React.useMemo(() => buildInterruptedTurnMap(groups), [groups])
+  const steeredInterruptedSet = React.useMemo(() => buildSteeredInterruptedTurnSet(groups), [groups])
   const previousLayoutRef = React.useRef<{
     count: number
     firstGroupId: string | undefined
@@ -706,6 +711,7 @@ const AgentTranscriptHistory = React.forwardRef<AgentTranscriptHistoryHandle, Ag
         sessionModelId={sessionModelId}
         groupHistoryTurns={groupHistoryTurns}
         interruptedAtMap={interruptedAtMap}
+        steeredInterruptedSet={steeredInterruptedSet}
         streaming={false}
         stoppedByUser={liveGroups.length === 0 ? stoppedByUser : undefined}
         onFork={onFork}
@@ -728,6 +734,7 @@ const AgentTranscriptHistory = React.forwardRef<AgentTranscriptHistoryHandle, Ag
           sessionModelId={sessionModelId}
           groupHistoryTurns={groupHistoryTurns}
           interruptedAtMap={interruptedAtMap}
+          steeredInterruptedSet={steeredInterruptedSet}
           streaming={streaming}
           stoppedByUser={stoppedByUser}
           onFork={onFork}

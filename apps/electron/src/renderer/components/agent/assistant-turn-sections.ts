@@ -96,6 +96,7 @@ export function buildAssistantTurnSections(
     stoppedByUser = false,
     result,
     answeredQuestionToolIds,
+    steeredInterrupted = false,
   }: {
     messages: SDKAssistantMessage[]
     isStreaming?: boolean
@@ -106,13 +107,19 @@ export function buildAssistantTurnSections(
      * 而是作为 question 分区交给「你的回答」卡片渲染。
      */
     answeredQuestionToolIds?: ReadonlySet<string>
+    /**
+     * 运行中发送的新消息打断了这一段输出：它只是停在半途的过程片段，
+     * 不是本轮结论，因此所有内容都留在可折叠的过程区，不作为正文或未完成输出提示。
+     */
+    steeredInterrupted?: boolean
   },
 ): AssistantTurnSections {
   const effectiveResult = result?.isSyntheticCompactionResult ? undefined : result
   const lastMessage = messages.at(-1)
-  const interrupted = stoppedByUser
+  // 运行中发送打断的片段是正常的过程片段，不按失败/中断处理。
+  const interrupted = !steeredInterrupted && (stoppedByUser
     || (!!lastMessage && isFailedAssistantMessage(lastMessage))
-    || (!!effectiveResult && (effectiveResult.subtype !== 'success' || (!!effectiveResult.terminal_reason && effectiveResult.terminal_reason !== 'completed')))
+    || (!!effectiveResult && (effectiveResult.subtype !== 'success' || (!!effectiveResult.terminal_reason && effectiveResult.terminal_reason !== 'completed'))))
   const succeeded = !isStreaming && !interrupted && effectiveResult?.subtype === 'success'
   const outputMessage = messages.findLast((message) => typeof (message as LooseAssistantMessage)._errorCode !== 'string') as LooseAssistantMessage | undefined
   const outputTexts = blocks
@@ -126,24 +133,27 @@ export function buildAssistantTurnSections(
   const outputSettled = !!outputMessage
     && !isStreaming
     && !interrupted
+    && !steeredInterrupted
     && outputMessage._partial !== true
     && !outputHasToolUse
     && isNaturalStop(outputMessage)
     && (succeeded || openWithoutResult || stoppedWithoutResult)
 
   const outputIndexes = new Set<number>()
-  blocks.forEach(({ block, sourceMessage }, index) => {
-    if (sourceMessage !== outputMessage || block.type !== 'text' || typeof block.text !== 'string' || !block.text.trim()) return
-    const phased = block as PhasedTextBlock
-    if (phased.phase === 'commentary') return
-    if (phased.phase === 'final_answer' || (!hasPhasedText && (outputSettled || (!isStreaming && interrupted && !outputHasToolUse)))) {
-      outputIndexes.add(index)
-    }
-  })
+  if (!steeredInterrupted) {
+    blocks.forEach(({ block, sourceMessage }, index) => {
+      if (sourceMessage !== outputMessage || block.type !== 'text' || typeof block.text !== 'string' || !block.text.trim()) return
+      const phased = block as PhasedTextBlock
+      if (phased.phase === 'commentary') return
+      if (phased.phase === 'final_answer' || (!hasPhasedText && (outputSettled || (!isStreaming && interrupted && !outputHasToolUse)))) {
+        outputIndexes.add(index)
+      }
+    })
+  }
 
-  // 模型把结论写进思考且没有正文时，提升最后一段思考作为正文。
+  // 模型把结论写进思考且没有正文时，提升最后一段思考作为正文；被打断的片段不提升。
   let promotedIndex: number | undefined
-  if (!outputIndexes.size && outputSettled && outputMessage && isExplicitStop(outputMessage) && !outputTexts.some((block) => block.text.trim())) {
+  if (!steeredInterrupted && !outputIndexes.size && outputSettled && outputMessage && isExplicitStop(outputMessage) && !outputTexts.some((block) => block.text.trim())) {
     blocks.forEach(({ block, sourceMessage }, index) => {
       if (sourceMessage === outputMessage && hasThinkingText(block)) promotedIndex = index
     })
